@@ -41,15 +41,23 @@ jobs:
           ls -l /srv/ark-memory/ark_memory/app.py 2>&1 | head -5
           echo "=== create /srv venv (clear old to avoid 203) ==="
           rm -rf /srv/ark-memory/.venv 2>/dev/null || sudo -n rm -rf /srv/ark-memory/.venv 2>/dev/null || true
-          python -m venv --copies /srv/ark-memory/.venv
+          # try system python3.12 first (stable /usr/bin), fallback to setup-python
+          if command -v python3.12 >/dev/null 2>&1; then PY=python3.12; else PY=python; fi
+          echo "using PY=$PY $($PY --version)"
+          $PY -m venv --copies /srv/ark-memory/.venv || $PY -m venv /srv/ark-memory/.venv
           ls -l /srv/ark-memory/.venv/bin/python* 2>&1 | head -5
-          echo "python path $(readlink -f /srv/ark-memory/.venv/bin/python)"
+          echo "python real $(readlink -f /srv/ark-memory/.venv/bin/python); is copy? $(test -L /srv/ark-memory/.venv/bin/python && echo symlink || echo copy)"
+          # if still symlink to toolcache, copy binary to make it self-contained for systemd NoNewPrivileges
+          if test -L /srv/ark-memory/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f /srv/ark-memory/.venv/bin/python) /tmp/pybin && cp /tmp/pybin /srv/ark-memory/.venv/bin/python3.11.real && ln -sf python3.11.real /srv/ark-memory/.venv/bin/python || true; fi
           /srv/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx
           ls -lh /srv/ark-memory/.venv/bin/uvicorn /srv/ark-memory/.venv/bin/python* 2>&1 | head -10
           echo "=== test venv ==="
           /srv/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
           /srv/ark-memory/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
-          sudo -u khasti /srv/ark-memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -5 || echo "ark import failed"
+          sudo -u khasti /srv/ark-memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -20 || echo "ark import failed"
+          echo "=== manual uvicorn test (bypass systemd) ==="
+          timeout 5 sudo -u khasti bash -c 'cd /srv/ark-memory && /srv/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info' 2>&1 | head -40 || true
+          curl -s http://127.0.0.1:8766/healthz 2>&1 | head -5 || echo "manual 8766 not up (expected if timeout)"
           echo "=== systemd ==="
           sudo -n cp /srv/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
           cat /etc/systemd/system/ark-memory.service
