@@ -1,0 +1,30 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install fastapi uvicorn aiosqlite pydantic httpx pytest pytest-asyncio anyio hypothesis pytest-cov
+      - run: pytest -q --cov=ark_memory --cov-report=term-missing
+
+  deploy-homepuff2:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, homepuff2]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          python3 -m venv .venv || true
+          .venv/bin/pip install -q fastapi uvicorn aiosqlite pydantic
+          sudo cp deploy/ark-memory.service /etc/systemd/system/ark-memory.service
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now ark-memory.service || sudo systemctl restart ark-memory.service
+          sudo systemctl status ark-memory.service --no-pager | head -30
