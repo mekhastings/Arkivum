@@ -19,7 +19,7 @@ jobs:
   deploy-homepuff2:
     needs: test
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, homepuff2]
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
       - run: |
