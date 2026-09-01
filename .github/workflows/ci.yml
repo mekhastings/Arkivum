@@ -19,7 +19,7 @@ jobs:
   deploy-memory-server:
     needs: test
     if: github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, memory-server]
+    runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
       - run: |
