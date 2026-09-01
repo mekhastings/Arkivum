@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+
+from typing import Optional
+
+import aiosqlite
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
+from .models import GraphEgoParams, MemoryOut, RetainRequest, Tier
+
+# --- sanitization for FTS5 ---
+_FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
+
+def sanitize_fts_query(q: str) -> str:
+    # very small: FTS5 query syntax - escape quotes, split tokens OR by default, use implicit AND via " ".join
+    # porter's tokenization handles lowercasing; we just prevent injection: remove '"', ':' etc unless quoted phrase
+    q = q.strip()
+    if not q:
+        return ""
+    # allow quoted phrases: "foo bar"
+    parts = []
+    # naive: keep alphanum tokens, quote each
+    for tok in q.split():
+        clean = _FTS_SANITIZE.sub("", tok)
+        if clean:
+            parts.append(f'"{clean}"')
+    return " OR ".join(parts) if parts else ""
+
+
+_SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
+_keepalive = None  # type: ignore
+
+def get_db_path() -> str:
+    raw = os.getenv("ARK_DB")
+    if not raw or raw == ":memory:":
+        return _SHARED_MEM_URI
+    return raw
+
+
+async def get_db():
+    db_path = get_db_path()
+    global _keepalive
+    # ensure shared-mem DB has a keeper connection so it persists across per-request closes
+    if db_path == _SHARED_MEM_URI and _keepalive is None:
+        _keepalive = await aiosqlite.connect(db_path, uri=True)
+        _keepalive.row_factory = aiosqlite.Row
+        for pragma in HDD_PRAGMAS:
+            await _keepalive.execute(pragma)
+        await _keepalive.executescript(SCHEMA)
+        await _keepalive.commit()
+    db = await aiosqlite.connect(db_path, uri=True) if db_path.startswith("file:") else await aiosqlite.connect(db_path)
+    db.row_factory = aiosqlite.Row
+    for pragma in HDD_PRAGMAS:
+        try:
+            await db.execute(pragma)
+        except Exception:
+            pass
+    await db.executescript(SCHEMA)
+    try:
+        yield db
+    finally:
+        await db.close()
+
+
+def require_api_key(authorization: Optional[str] = Header(default=None), x_api_key: Optional[str] = Header(default=None)):
+    expected = os.getenv("ARK_API_KEY")
+    if not expected:
+        return  # open in dev
+    provided = x_api_key or (authorization.removeprefix("Bearer ").strip() if authorization else None)
+    if provided != expected:
+        raise HTTPException(status_code=401, detail="invalid api key")
+
+
+app = FastAPI(title="Ark Memory Widget", version="0.1.0")
+
+# mount UI static if built
+_DIST = Path(__file__).parent.parent / "ui" / "dist"
+if _DIST.exists():
+    app.mount("/ui", StaticFiles(directory=str(_DIST), html=True), name="ui")
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok", "version": "0.1.0"}
+
+
+@app.post("/api/retain", dependencies=[Depends(require_api_key)])
+async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    mid = new_id()
+    ts = now_ts()
+    meta = json.dumps(req.metadata) if req.metadata else None
+    await db.execute(
+        "INSERT INTO memories(id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (mid, req.tier.value, req.namespace, req.agent, req.kind, req.content, meta, req.importance, ts, ts, req.ttl_seconds),
+    )
+    # naive entity extraction for v1: hashtags and @mentions
+    entities = []
+    for m in re.findall(r"@(\w+)", req.content):
+        eid = f"{req.namespace}:{m.lower()}"
+        entities.append((eid, m, "mention", req.namespace, mid))
+    # insert entities ignore
+    for eid, label, typ, ns, mem_id in entities:
+        await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id) VALUES (?,?,?,?,?)", (eid, label, typ, ns, mem_id))
+    await db.commit()
+    return {"id": mid}
+
+
+@app.get("/api/recall", dependencies=[Depends(require_api_key)])
+async def recall(
+    q: str = Query(min_length=1, max_length=500),
+    namespace: Optional[str] = None,
+    tier: Optional[Tier] = None,
+    limit: int = Query(default=20, ge=1, le=100),
+    db: aiosqlite.Connection = Depends(get_db),  # type: ignore
+):
+    fts_q = sanitize_fts_query(q)
+    if not fts_q:
+        return {"results": []}
+    # BM25 ranking via FTS5 rank column
+    # Use rowid join for performance
+    sql = """
+    SELECT m.id, m.tier, m.namespace, m.agent, m.kind, m.content, m.metadata_json, m.importance, m.created_at, m.updated_at, rank
+    FROM memories_fts
+    JOIN memories m ON m.rowid = memories_fts.rowid
+    WHERE memories_fts MATCH ?
+    """
+    params: list = [fts_q]
+    if namespace:
+        sql += " AND m.namespace = ?"
+        params.append(namespace)
+    if tier:
+        sql += " AND m.tier = ?"
+        params.append(tier.value)
+    # TTL expiry: hide expired working mems (created_at + ttl < now)
+    sql += " AND (m.ttl_seconds IS NULL OR m.created_at + m.ttl_seconds > ?)"
+    params.append(now_ts())
+    sql += " ORDER BY rank LIMIT ?"
+    params.append(limit)
+    cur = await db.execute(sql, params)
+    rows = await cur.fetchall()
+    results = []
+    for r in rows:
+        meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
+        results.append({
+            "id": r["id"],
+            "tier": r["tier"],
+            "namespace": r["namespace"],
+            "agent": r["agent"],
+            "kind": r["kind"],
+            "content": r["content"],
+            "metadata": meta,
+            "importance": r["importance"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+            "score": r["rank"],
+        })
+    return {"results": results}
+
+
+@app.get("/api/search", dependencies=[Depends(require_api_key)])
+async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[Tier] = None, limit: int = 20, db=Depends(get_db)):  # type: ignore
+    return await recall(q=q, namespace=namespace, tier=tier, limit=limit, db=db)
+
+
+@app.get("/api/graph/ego", dependencies=[Depends(require_api_key)])
+async def graph_ego(
+    center: str = Query(description="entity id"),
+    hops: int = Query(default=2, ge=1, le=3),
+    limit: int = Query(default=80, ge=1, le=200),
+    namespace: Optional[str] = None,
+    min_weight: float = Query(default=0.0, ge=0.0),
+    db: aiosqlite.Connection = Depends(get_db),  # type: ignore
+):
+    # verify center exists
+    cur = await db.execute("SELECT id FROM entities WHERE id = ?", (center,))
+    if not await cur.fetchone():
+        raise HTTPException(status_code=404, detail="center not found")
+    # BFS windowed via recursive CTE on graph hops
+    # weight filter in edge traversal
+    # order final nodes by max edge weight along path desc to keep limit deterministic
+    ns_filter_nodes = " AND e.namespace = ? " if namespace else ""
+    # Build hop expansion: start at center, UNION traverse links both directions (undirected for UI)
+    # Keep directed src->dst for now; expand both directions via UNION
+    sql = f"""
+    WITH RECURSIVE
+      bfs(node, depth, best_weight) AS (
+        SELECT ?, 0, 9999.0
+        UNION
+        SELECT l.dst, bfs.depth+1, MIN(bfs.best_weight, l.weight)
+        FROM bfs
+        JOIN links l ON l.src = bfs.node
+        WHERE bfs.depth < ? AND l.weight >= ?
+        UNION
+        SELECT l.src, bfs.depth+1, MIN(bfs.best_weight, l.weight)
+        FROM bfs
+        JOIN links l ON l.dst = bfs.node
+        WHERE bfs.depth < ? AND l.weight >= ?
+      ),
+      distinct_nodes AS (
+        SELECT node AS id, MIN(depth) as depth, MAX(best_weight) as best_weight FROM bfs GROUP BY node
+      )
+    SELECT e.id, e.label, e.type, e.namespace, dn.depth, dn.best_weight
+    FROM distinct_nodes dn
+    JOIN entities e ON e.id = dn.id
+    WHERE 1=1 {ns_filter_nodes}
+    ORDER BY dn.depth ASC, dn.best_weight DESC
+    LIMIT ?
+    """
+    params: list = [center, hops, min_weight, hops, min_weight]
+    if namespace:
+        params.append(namespace)
+    params.append(limit)
+    cur = await db.execute(sql, params)
+    nodes = await cur.fetchall()
+    node_ids = [r["id"] for r in nodes]
+    if not node_ids:
+        return {"nodes": [], "edges": [], "center": center, "hops": hops}
+    # fetch edges among windowed nodes only
+    placeholders = ",".join("?" for _ in node_ids)
+    edge_sql = f"SELECT src, dst, label, weight FROM links WHERE src IN ({placeholders}) AND dst IN ({placeholders}) AND weight >= ?"
+    edge_params = node_ids + node_ids + [min_weight]
+    cur = await db.execute(edge_sql, edge_params)
+    edges = await cur.fetchall()
+    return {
+        "center": center,
+        "hops": hops,
+        "nodes": [{"id": r["id"], "label": r["label"], "type": r["type"], "namespace": r["namespace"], "depth": r["depth"]} for r in nodes],
+        "edges": [{"src": r["src"], "dst": r["dst"], "label": r["label"], "weight": r["weight"]} for r in edges],
+    }
+
+
+@app.post("/api/reflect", dependencies=[Depends(require_api_key)])
+async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    # v1: queue only, no LLM call - usable before windows llamacpp is ready
+    rid = new_id()
+    ts = now_ts()
+    await db.execute("INSERT INTO reflect_queue(id, namespace, goal, status, created_at, updated_at) VALUES (?,?,?,?,?,?)", (rid, namespace, goal, "pending", ts, ts))
+    await db.commit()
+    return {"id": rid, "status": "pending", "namespace": namespace, "queued_at": ts, "note": "reflect queued - worker will call LLM when ARK_LLM_BASE_URL healthy and runner idle (ionice -c3)"}
+
+
+@app.get("/api/reflect/{rid}", dependencies=[Depends(require_api_key)])
+async def reflect_status(rid: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    cur = await db.execute("SELECT * FROM reflect_queue WHERE id = ?", (rid,))
+    row = await cur.fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="reflect job not found")
+    return dict(row)
+
+
+@app.get("/api/reflect", dependencies=[Depends(require_api_key)])
+async def reflect_list(namespace: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    sql = "SELECT * FROM reflect_queue"
+    params: list = []
+    if namespace:
+        sql += " WHERE namespace = ?"
+        params.append(namespace)
+    sql += " ORDER BY created_at DESC LIMIT 20"
+    cur = await db.execute(sql, params)
+    rows = await cur.fetchall()
+    return {"jobs": [dict(r) for r in rows]}
+
+
+@app.get("/export")
+async def export_snapshot(namespace: Optional[str] = None, format: str = Query(default="json", pattern="^(json|md)$"), db=Depends(get_db)):  # type: ignore
+    sql = "SELECT * FROM memories"
+    params: list = []
+    if namespace:
+        sql += " WHERE namespace = ?"
+        params.append(namespace)
+    sql += " ORDER BY created_at ASC"
+    cur = await db.execute(sql, params)
+    rows = await cur.fetchall()
+    if format == "json":
+        return JSONResponse([dict(r) for r in rows])
+    md = []
+    for r in rows:
+        md.append(f"## {r['id']} [{r['tier']}] {r['namespace']}\n\n{r['content']}\n")
+    return JSONResponse({"markdown": "\n".join(md)})

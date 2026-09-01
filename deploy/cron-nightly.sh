@@ -1,0 +1,8 @@
+#!/bin/sh
+# nightly index/reflect + backup - only when runner idle and Disk I/O low, ionice -c3
+set -e
+if pgrep -f "Runner.Listener" >/dev/null; then echo "runner busy, skip"; exit 0; fi
+ionice -c3 nice -n19 sqlite3 /srv/ark-memory/memory.db "PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);"
+ionice -c3 nice -n19 tar -czf /srv/backups/ark-memory-$(date +%F).tar.gz -C /srv ark-memory/memory.db || true
+# export markdown snapshot (read-only)
+ionice -c3 curl -s http://127.0.0.1:8765/export?format=md > /srv/backups/ark-memory-$(date +%F).md || true

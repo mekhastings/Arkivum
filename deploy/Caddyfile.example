@@ -1,0 +1,11 @@
+# Optional TLS front for homepuff2 - prefer Tailscale for LAN.
+# :8765 {
+#   @api path /api/* /healthz /export /openapi.json
+#   handle @api {
+#     reverse_proxy 127.0.0.1:8765
+#   }
+#   handle {
+#     header X-Frame-Options "SAMEORIGIN"
+#     reverse_proxy 127.0.0.1:8765
+#   }
+# }

@@ -1,0 +1,27 @@
+[Unit]
+Description=Ark Memory Widget - SQLite WAL + tmpfs scratch
+After=network.target
+Wants=network.target
+
+[Service]
+User=khasti
+Group=khasti
+WorkingDirectory=/srv/ark-memory
+Environment=ARK_DB=/srv/ark-memory/memory.db
+Environment=ARK_SCRATCH=/srv/ark-memory/scratch
+Environment=ARK_API_KEY=
+ExecStartPre=/bin/sh -c 'mkdir -p /srv/ark-memory/scratch /srv/backups && mountpoint -q /srv/ark-memory/scratch || mount -o size=512M -t tmpfs tmpfs /srv/ark-memory/scratch || true'
+ExecStart=/srv/ark-memory/.venv/bin/uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
+Restart=on-failure
+RestartSec=5
+MemoryMax=600M
+CPUQuota=35%
+IOWeight=10
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
