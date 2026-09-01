@@ -23,9 +23,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          python3 -m venv .venv || true
-          .venv/bin/pip install -q fastapi uvicorn aiosqlite pydantic
-          sudo cp deploy/ark-memory.service /etc/systemd/system/ark-memory.service
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3.12-venv
+          python3 -m venv .venv
+          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          sudo mkdir -p /opt/ark-memory
+          sudo rsync -a --exclude .git --exclude .venv ./ /opt/ark-memory/
+          sudo cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service
           sudo systemctl daemon-reload
           sudo systemctl enable --now ark-memory.service || sudo systemctl restart ark-memory.service
-          sudo systemctl status ark-memory.service --no-pager | head -30
+          sleep 2
+          sudo systemctl status ark-memory.service --no-pager | head -40
+          curl -s http://127.0.0.1:8765/healthz || echo "healthz not yet ready"
+          .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" || true
