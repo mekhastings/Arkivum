@@ -132,6 +132,27 @@ async def healthz():
     return {"status": "ok", "version": "0.1.0"}
 
 
+@app.get("/hook.py")
+async def get_hook():
+    """Single-file replicable hook - stdlib only, any agent can curl this."""
+    from fastapi.responses import FileResponse
+
+    p = Path(__file__).parent / "hook.py"
+    return FileResponse(str(p), media_type="text/x-python", filename="hook.py")
+
+
+@app.get("/skill.md")
+async def get_skill():
+    """Installable skill for any agent framework."""
+    from fastapi.responses import FileResponse
+
+    # try repo .agents/skills first, else ark_memory
+    for cand in [Path(__file__).parent.parent / ".agents" / "skills" / "ark-memory" / "SKILL.md", Path(__file__).parent.parent / "AGENTS.md"]:
+        if cand.exists():
+            return FileResponse(str(cand), media_type="text/markdown", filename="SKILL.md")
+    raise HTTPException(status_code=404, detail="skill not found")
+
+
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
 async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     mid = new_id()
