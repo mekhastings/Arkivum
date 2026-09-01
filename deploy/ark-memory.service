@@ -11,7 +11,7 @@ Environment=ARK_DB=/srv/ark-memory/memory.db
 Environment=ARK_SCRATCH=/srv/ark-memory/scratch
 Environment=ARK_API_KEY=
 ExecStartPre=/bin/sh -c 'mkdir -p /srv/ark-memory/scratch /srv/backups && mountpoint -q /srv/ark-memory/scratch || mount -o size=512M -t tmpfs tmpfs /srv/ark-memory/scratch || true'
-ExecStart=/srv/ark-memory/.venv/bin/uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
+ExecStart=/srv/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
 Restart=on-failure
 RestartSec=5
 MemoryMax=600M

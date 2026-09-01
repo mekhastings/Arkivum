@@ -41,10 +41,15 @@ jobs:
           ls -l /srv/ark-memory/ark_memory/app.py 2>&1 | head -5
           echo "=== create /srv venv (clear old to avoid 203) ==="
           rm -rf /srv/ark-memory/.venv 2>/dev/null || sudo -n rm -rf /srv/ark-memory/.venv 2>/dev/null || true
-          python -m venv /srv/ark-memory/.venv
-          ls -l /srv/ark-memory/.venv/bin/uvicorn 2>&1 | head -5 || echo "uvicorn missing after venv"
+          python -m venv --copies /srv/ark-memory/.venv
+          ls -l /srv/ark-memory/.venv/bin/python* 2>&1 | head -5
+          echo "python path $(readlink -f /srv/ark-memory/.venv/bin/python)"
           /srv/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx
           ls -lh /srv/ark-memory/.venv/bin/uvicorn /srv/ark-memory/.venv/bin/python* 2>&1 | head -10
+          echo "=== test venv ==="
+          /srv/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
+          /srv/ark-memory/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
+          sudo -u khasti /srv/ark-memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -5 || echo "ark import failed"
           echo "=== systemd ==="
           sudo -n cp /srv/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
           cat /etc/systemd/system/ark-memory.service
