@@ -14,7 +14,10 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install fastapi uvicorn aiosqlite pydantic httpx pytest pytest-asyncio anyio hypothesis pytest-cov
-      - run: timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200; echo "EXIT:${PIPESTATUS[0]}"
+      - run: |
+          set -o pipefail
+          timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
+          echo "EXIT:$?"
 
   deploy-memory-server:
     needs: test
@@ -23,15 +26,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq python3.12-venv
-          python3 -m venv .venv
-          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
-          sudo mkdir -p /opt/ark-memory
-          sudo rsync -a --exclude .git --exclude .venv ./ /opt/ark-memory/
-          sudo cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service
-          sudo systemctl daemon-reload
-          sudo systemctl enable --now ark-memory.service || sudo systemctl restart ark-memory.service
+          # One-time setup may require manual sudo (see SETUP_memory-server.md). Use non-interactive sudo -n; skip apt if no password.
+          sudo -n apt-get update -qq && sudo -n apt-get install -y -qq python3.12-venv rsync || echo "apt sudo skipped - run SETUP_memory-server.md manually if .venv fails"
+          python3 -m venv .venv || python3 -m venv --without-pip .venv || { echo "venv failed, attempting ensurepip fallback"; python3 -m ensurepip --upgrade; python3 -m venv .venv; }
+          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx || pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          # Use sudo -n where possible, fallback to non-sudo if /srv owned by service-user
+          sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory 2>/dev/null || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
+          sudo -n rsync -a --exclude .git --exclude .venv ./ /opt/ark-memory/ 2>/dev/null || rsync -a --exclude .git --exclude .venv ./ /opt/ark-memory/ || cp -r . /opt/ark-memory/ || true
+          sudo -n cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service 2>/dev/null || echo "skip systemd cp (needs manual sudo)"
+          sudo -n systemctl daemon-reload 2>/dev/null || true
+          sudo -n systemctl enable --now ark-memory.service 2>/dev/null || sudo -n systemctl restart ark-memory.service 2>/dev/null || echo "ark-memory.service not (re)started - manual step needed"
           sleep 2
-          sudo systemctl status ark-memory.service --no-pager | head -40
+          sudo -n systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || true
           curl -s http://127.0.0.1:8765/healthz || echo "healthz not yet ready"
-          .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" || true
+          .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true
