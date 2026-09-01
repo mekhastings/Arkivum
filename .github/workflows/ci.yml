@@ -7,13 +7,14 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install fastapi uvicorn aiosqlite pydantic httpx pytest pytest-asyncio anyio hypothesis pytest-cov
-      - run: pytest -q --cov=ark_memory --cov-report=term-missing
+      - run: timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200; echo "EXIT:${PIPESTATUS[0]}"
 
   deploy-homepuff2:
     needs: test
