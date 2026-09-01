@@ -103,6 +103,16 @@ _DIST = Path(__file__).parent.parent / "ui" / "dist"
 if _DIST.exists():
     app.mount("/ui", StaticFiles(directory=str(_DIST), html=True), name="ui")
 
+# mount MCP Streamable HTTP at /mcp for any agent (mixture: REST at /api + MCP at /mcp share same DB)
+try:
+    from .mcp import get_mcp_server
+
+    _mcp_server = get_mcp_server()
+    _mcp_app = _mcp_server.streamable_http_app()
+    app.mount("/mcp", _mcp_app)
+except Exception:
+    pass  # MCP optional, REST still works (mcp not installed in minimal env)
+
 
 @app.get("/healthz")
 async def healthz():

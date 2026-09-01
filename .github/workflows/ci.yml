@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install fastapi uvicorn aiosqlite pydantic httpx pytest pytest-asyncio anyio hypothesis pytest-cov
+      - run: pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp pytest pytest-asyncio hypothesis pytest-cov
       - run: |
           set -o pipefail
           timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
@@ -32,7 +32,7 @@ jobs:
           set -e
           echo "=== deploy: setup-python python=$(python --version) ==="
           python -m venv .venv
-          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp
           echo "=== ensure /srv dirs ==="
           sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
           ls -ld /opt/ark-memory 2>&1 | head -5
@@ -49,7 +49,7 @@ jobs:
           echo "python real $(readlink -f /opt/ark-memory/.venv/bin/python); is copy? $(test -L /opt/ark-memory/.venv/bin/python && echo symlink || echo copy)"
           # if still symlink to toolcache, copy binary to make it self-contained for systemd NoNewPrivileges
           if test -L /opt/ark-memory/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f /opt/ark-memory/.venv/bin/python) /tmp/pybin && cp /tmp/pybin /opt/ark-memory/.venv/bin/python3.11.real && ln -sf python3.11.real /opt/ark-memory/.venv/bin/python || true; fi
-          /opt/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          /opt/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp
           ls -lh /opt/ark-memory/.venv/bin/uvicorn /opt/ark-memory/.venv/bin/python* 2>&1 | head -10
           echo "=== test venv ==="
           /opt/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
