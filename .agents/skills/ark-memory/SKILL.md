@@ -8,9 +8,19 @@ disable-model-invocation: false
 
 All agents (`opencode`, `codex`, `claude`, `muse`, local) share **one** WAL on `memory-server` at `http://127.0.0.1:8765` (`/opt/ark-memory/memory.db`). REST + MCP + hook all hit the same DB.
 
-## Install (one file, works everywhere)
+## Install (one-liner, works on any agent framework)
 
-**Option A - pip (recommended, auto-installs MCP):**
+**Universal (30s, any OS, any agent - opencode/codex/claude/muse):**
+```bash
+# Linux/Mac/WSL - auto-installs pip pkg + skill to ~/.agents/skills + ~/.config/opencode + ~/.codex + ~/.claude + opencode mcp
+curl -fsSL http://127.0.0.1:8765/install.sh | bash
+# Windows PowerShell
+irm http://127.0.0.1:8765/install.ps1 | iex
+# or: pip install git+https://github.com/mekhastings/Arkivum.git && bash scripts/install-skill.sh
+```
+This installs the skill to **all** detected frameworks at once, so any agent on that machine shares `http://127.0.0.1:8765`.
+
+**Option A - pip (manual):**
 ```bash
 pip install git+https://github.com/mekhastings/Arkivum.git
 export ARK_MEMORY_URL=http://127.0.0.1:8765
@@ -76,6 +86,24 @@ Don't make the LLM decide to call `recall` each turn. Wire `hook.py` as pre-prom
 - **codex/claude:** set `prePromptCommand: "python -m ark_memory.hook --prompt"`
 
 All share same memory, limit `5` per namespace, `AND` semantics so no extra stuff.
+
+## Auto-remember categories (call `remember` when you see these - no asking)
+
+The LLM should auto-call `ark-memory-local:remember` when it detects these, using `namespace`/`tier`/`kind`/`importance`:
+
+**`world` (`core` `procedural`, 0.9):** who you are, preferences (terse, 2-space, no emoji, dark mode), setups (`memory-server 127.0.0.1 memory-server`, `Tailscale` vs `Caddy`, `pnpm`), workflows (`WAL synchronous=NORMAL`, `ionice -c3`)
+
+**`coding` (`learned` `episodic`):** fixes (`203/EXEC venv symlink -> --copies + python -m uvicorn`), decisions (`v1 FTS5 only`), patterns (`FastAPI aiosqlite WAL`, `MemoryMax=600M`), project `project:ark-memory` slug
+
+**`fiction` (`episodic` `core`):** character (name/voice/arc), world (lore/map/rules), plot (beats/outline/open threads), style (POV/tense/themes), draft (scene summary + plan change)
+
+**`visual-media` (photo/video gen+edit `learned` `procedural`):** prompt (`model + seed + hash /srv/assets/{hash}`), preset (color grade/LUT/export), workflow (`Comfy/SD`, `Resolve` preset, `tmpfs` scratch), edit
+
+**`3d` / `blender` (`procedural` `learned`):** model/rig (mesh/modifier/rig), material (shader/HDRI), workflow (`Blender 4.x`, `Geometry Nodes`, `Cycles samples 128`, `IOWeight=10`), asset `project:blender-shorts-2026`
+
+**`planning` (`episodic`):** plan (`v1 widget only, v1.1 sqlite-vec`), decision (`genre as namespace`), reflection (`reflect queue pending`)
+
+Example: user says "I prefer dark mode and we changed plan to use Tailscale" -> auto-call `remember` twice (`world` `preference` + `planning` `decision`) without `remember this`.
 
 ## Tools
 
