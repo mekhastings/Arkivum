@@ -46,6 +46,10 @@ warn_return_any = true
 [tool.coverage.run]
 source = ["ark_memory"]
 
+[project.scripts]
+ark = "ark_memory.hook:main"
+ark-memory = "ark_memory.hook:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
