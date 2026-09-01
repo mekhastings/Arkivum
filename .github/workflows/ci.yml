@@ -30,20 +30,31 @@ jobs:
           python-version: "3.11"
       - run: |
           set -e
-          # Use setup-python's Python (has venv+ensurepip) - no system python3.12-venv needed (fixes 127 error after your last-night install)
+          echo "=== deploy: setup-python python=$(python --version) ==="
           python -m venv .venv
           .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
-          # ensure /srv dirs (try sudo -n, fallback to direct if owned by service-user)
-          sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory 2>/dev/null || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
-          # rsync code (exclude ephemeral)
-          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ 2>/dev/null || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || cp -a . /opt/ark-memory/ || true
-          # Create venv directly in /srv using setup-python's python (avoids system python3.12-venv dependency)
-          python -m venv /opt/ark-memory/.venv 2>/dev/null || sudo -n python -m venv /opt/ark-memory/.venv 2>/dev/null || python -m venv /tmp/ark-venv && sudo -n rsync -a /tmp/ark-venv/ /opt/ark-memory/.venv/ 2>/dev/null || true
-          /opt/ark-memory/.venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx 2>/dev/null || sudo -n /opt/ark-memory/.venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx 2>/dev/null || .venv/bin/pip install -q --target /tmp/pkgs fastapi "uvicorn[standard]" aiosqlite pydantic httpx || true
-          sudo -n cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service 2>/dev/null || echo "skip systemd cp (needs manual sudo - add NOPASSWD for /bin/cp if you want auto)"
-          sudo -n systemctl daemon-reload 2>/dev/null || true
-          sudo -n systemctl enable --now ark-memory.service 2>/dev/null || sudo -n systemctl restart ark-memory.service 2>/dev/null || echo "ark-memory.service not (re)started - may need sudo NOPASSWD for systemctl (see SETUP_memory-server.md)"
-          sleep 2
-          sudo -n systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || true
-          curl -s http://127.0.0.1:8765/healthz || echo "healthz not yet ready (service may still be starting)"
+          echo "=== ensure /srv dirs ==="
+          sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
+          ls -ld /opt/ark-memory 2>&1 | head -5
+          echo "=== rsync code ==="
+          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || cp -a . /opt/ark-memory/ || true
+          ls -l /opt/ark-memory/ark_memory/app.py 2>&1 | head -5
+          echo "=== create /srv venv (clear old to avoid 203) ==="
+          rm -rf /opt/ark-memory/.venv 2>/dev/null || sudo -n rm -rf /opt/ark-memory/.venv 2>/dev/null || true
+          python -m venv /opt/ark-memory/.venv
+          ls -l /opt/ark-memory/.venv/bin/uvicorn 2>&1 | head -5 || echo "uvicorn missing after venv"
+          /opt/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          ls -lh /opt/ark-memory/.venv/bin/uvicorn /opt/ark-memory/.venv/bin/python* 2>&1 | head -10
+          echo "=== systemd ==="
+          sudo -n cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
+          cat /etc/systemd/system/ark-memory.service
+          sudo -n systemctl daemon-reload || true
+          sudo -n systemctl enable --now ark-memory.service || sudo -n systemctl restart ark-memory.service || echo "systemctl failed"
+          sleep 3
+          sudo -n systemctl status ark-memory.service --no-pager 2>&1 | head -60 || systemctl status ark-memory.service --no-pager 2>&1 | head -60 || true
+          echo "=== journal ==="
+          sudo journalctl -u ark-memory --no-pager -n 50 2>&1 | head -80 || journalctl -u ark-memory --no-pager -n 50 2>&1 | head -80 || true
+          echo "=== healthz ==="
+          for i in 1 2 3; do curl -s http://127.0.0.1:8765/healthz && echo " HEALTHZ OK" && break; echo "try $i..."; sleep 2; done || echo "healthz not yet ready"
+          echo "=== pytest on /srv ==="
           /opt/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true
