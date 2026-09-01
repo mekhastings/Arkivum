@@ -28,11 +28,29 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
       - run: |
           set -e
-          echo "=== deploy: setup-python python=$(python --version) ==="
+          echo "=== deploy: setup-python python=$(python --version) node=$(node --version) ==="
           python -m venv .venv
           .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp
+          echo "=== build UI (force-graph) ==="
+          if [ -f ui/package.json ]; then
+            cd ui && npm ci --ignore-scripts || npm install
+            npm run build
+            # vite lib build only outputs ark-memory-browser.js, copy index for /ui
+            mkdir -p dist
+            if [ ! -f dist/index.html ]; then
+              cp index.html dist/index.html
+              sed -i 's|/src/ark-memory-browser.js|./ark-memory-browser.js|' dist/index.html || true
+            fi
+            ls -lh dist/ | head -20
+            cd ..
+          else
+            echo "no ui/package.json"
+          fi
           echo "=== ensure /srv dirs ==="
           sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
           ls -ld /opt/ark-memory 2>&1 | head -5
@@ -69,5 +87,10 @@ jobs:
           sudo journalctl -u ark-memory --no-pager -n 50 2>&1 | head -80 || journalctl -u ark-memory --no-pager -n 50 2>&1 | head -80 || true
           echo "=== healthz ==="
           for i in 1 2 3; do curl -s http://127.0.0.1:8765/healthz && echo " HEALTHZ OK" && break; echo "try $i..."; sleep 2; done || echo "healthz not yet ready"
+          echo "=== hook (auto, shared WAL) ==="
+          python -m ark_memory.hook --prompt "hook wiring test" --namespace world --limit 2 2>&1 | head -20 || /opt/ark-memory/.venv/bin/python -m ark_memory.hook --prompt "hook test" 2>&1 | head -20 || echo "hook failed"
+          echo "=== UI ==="
+          curl -s http://127.0.0.1:8765/ui 2>&1 | head -20 || echo "ui not yet (dist missing?)"
+          ls -lh /opt/ark-memory/ui/dist/ 2>&1 | head -20 || echo "ui dist missing"
           echo "=== pytest on /srv ==="
           /opt/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true
