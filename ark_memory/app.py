@@ -103,13 +103,26 @@ _DIST = Path(__file__).parent.parent / "ui" / "dist"
 if _DIST.exists():
     app.mount("/ui", StaticFiles(directory=str(_DIST), html=True), name="ui")
 
-# mount MCP Streamable HTTP at /mcp for any agent (mixture: REST at /api + MCP at /mcp share same DB)
+# mount MCP Streamable HTTP + SSE at /mcp for any agent (mixture: REST at /api + MCP at /mcp share same DB)
+# Use / as internal path when mounted at /mcp so POST http://host/mcp hits the MCP server
 try:
     from .mcp import get_mcp_server
 
     _mcp_server = get_mcp_server()
-    _mcp_app = _mcp_server.streamable_http_app()
-    app.mount("/mcp", _mcp_app)
+    # Streamable HTTP is the new standard; SSE is legacy but opencode still tries SSE first
+    try:
+        _mcp_http = _mcp_server.streamable_http_app(streamable_http_path="/")
+        app.mount("/mcp", _mcp_http)
+    except Exception:
+        # fallback to SSE app if streamable not available
+        _mcp_sse = _mcp_server.sse_app()
+        app.mount("/mcp", _mcp_sse)
+    # also mount SSE explicitly for older clients that GET /mcp with SSE
+    try:
+        _mcp_sse2 = _mcp_server.sse_app()
+        app.mount("/sse", _mcp_sse2)
+    except Exception:
+        pass
 except Exception:
     pass  # MCP optional, REST still works (mcp not installed in minimal env)
 
