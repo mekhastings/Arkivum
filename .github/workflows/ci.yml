@@ -25,18 +25,25 @@ jobs:
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
       - run: |
-          # One-time setup may require manual sudo (see SETUP_homepuff2.md). Use non-interactive sudo -n; skip apt if no password.
-          sudo -n apt-get update -qq && sudo -n apt-get install -y -qq python3.12-venv rsync || echo "apt sudo skipped - run SETUP_homepuff2.md manually if .venv fails"
-          python3 -m venv .venv || python3 -m venv --without-pip .venv || { echo "venv failed, attempting ensurepip fallback"; python3 -m ensurepip --upgrade; python3 -m venv .venv; }
-          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx || pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
-          # Use sudo -n where possible, fallback to non-sudo if /srv owned by khasti
+          set -e
+          # Use setup-python's Python (has venv+ensurepip) - no system python3.12-venv needed (fixes 127 error after your last-night install)
+          python -m venv .venv
+          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx
+          # ensure /srv dirs (try sudo -n, fallback to direct if owned by khasti)
           sudo -n mkdir -p /srv/ark-memory /srv/backups 2>/dev/null || mkdir -p /srv/ark-memory /srv/backups || true
-          sudo -n rsync -a --exclude .git --exclude .venv ./ /srv/ark-memory/ 2>/dev/null || rsync -a --exclude .git --exclude .venv ./ /srv/ark-memory/ || cp -r . /srv/ark-memory/ || true
-          sudo -n cp /srv/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service 2>/dev/null || echo "skip systemd cp (needs manual sudo)"
+          # rsync code (exclude ephemeral)
+          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /srv/ark-memory/ 2>/dev/null || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /srv/ark-memory/ || cp -a . /srv/ark-memory/ || true
+          # Create venv directly in /srv using setup-python's python (avoids system python3.12-venv dependency)
+          python -m venv /srv/ark-memory/.venv 2>/dev/null || sudo -n python -m venv /srv/ark-memory/.venv 2>/dev/null || python -m venv /tmp/ark-venv && sudo -n rsync -a /tmp/ark-venv/ /srv/ark-memory/.venv/ 2>/dev/null || true
+          /srv/ark-memory/.venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx 2>/dev/null || sudo -n /srv/ark-memory/.venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx 2>/dev/null || .venv/bin/pip install -q --target /tmp/pkgs fastapi "uvicorn[standard]" aiosqlite pydantic httpx || true
+          sudo -n cp /srv/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service 2>/dev/null || echo "skip systemd cp (needs manual sudo - add NOPASSWD for /bin/cp if you want auto)"
           sudo -n systemctl daemon-reload 2>/dev/null || true
-          sudo -n systemctl enable --now ark-memory.service 2>/dev/null || sudo -n systemctl restart ark-memory.service 2>/dev/null || echo "ark-memory.service not (re)started - manual step needed"
+          sudo -n systemctl enable --now ark-memory.service 2>/dev/null || sudo -n systemctl restart ark-memory.service 2>/dev/null || echo "ark-memory.service not (re)started - may need sudo NOPASSWD for systemctl (see SETUP_homepuff2.md)"
           sleep 2
           sudo -n systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || systemctl status ark-memory.service --no-pager 2>/dev/null | head -40 || true
-          curl -s http://127.0.0.1:8765/healthz || echo "healthz not yet ready"
-          .venv/bin/pytest -q --override-ini="pythonpath=/srv/ark-memory" -k "not integration" 2>&1 | head -100 || true
+          curl -s http://127.0.0.1:8765/healthz || echo "healthz not yet ready (service may still be starting)"
+          /srv/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/srv/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/srv/ark-memory" -k "not integration" 2>&1 | head -100 || true
