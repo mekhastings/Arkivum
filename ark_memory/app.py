@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 import aiosqlite
+from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -19,19 +20,20 @@ from .models import GraphEgoParams, MemoryOut, RetainRequest, Tier
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
 
 def sanitize_fts_query(q: str) -> str:
-    # very small: FTS5 query syntax - escape quotes, split tokens OR by default, use implicit AND via " ".join
-    # porter's tokenization handles lowercasing; we just prevent injection: remove '"', ':' etc unless quoted phrase
+    # FTS5 query: use implicit AND (all tokens) to avoid "extra stuff" on multi-token queries.
+    # Single-token queries should not over-return either; OR was too broad.
+    # Porter handles lowercasing; we prevent injection by stripping '"', ':' etc.
     q = q.strip()
     if not q:
         return ""
-    # allow quoted phrases: "foo bar"
     parts = []
-    # naive: keep alphanum tokens, quote each
     for tok in q.split():
         clean = _FTS_SANITIZE.sub("", tok)
         if clean:
             parts.append(f'"{clean}"')
-    return " OR ".join(parts) if parts else ""
+    # FTS5 default is OR-like if we use OR, but we want targeted AND for v1.
+    # Use AND so "SQLite WAL" only returns memories containing BOTH terms.
+    return " AND ".join(parts) if parts else ""
 
 
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
@@ -52,7 +54,10 @@ async def get_db():
         _keepalive = await aiosqlite.connect(db_path, uri=True)
         _keepalive.row_factory = aiosqlite.Row
         for pragma in HDD_PRAGMAS:
-            await _keepalive.execute(pragma)
+            try:
+                await _keepalive.execute(pragma)
+            except Exception:
+                pass
         await _keepalive.executescript(SCHEMA)
         await _keepalive.commit()
     db = await aiosqlite.connect(db_path, uri=True) if db_path.startswith("file:") else await aiosqlite.connect(db_path)
@@ -62,11 +67,24 @@ async def get_db():
             await db.execute(pragma)
         except Exception:
             pass
+    # SCHEMA is IF NOT EXISTS, safe to run per-request but keep it for :memory: persistence
     await db.executescript(SCHEMA)
     try:
         yield db
     finally:
         await db.close()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):  # type: ignore
+    yield
+    global _keepalive
+    if _keepalive is not None:
+        try:
+            await _keepalive.close()
+        except Exception:
+            pass
+        _keepalive = None
 
 
 def require_api_key(authorization: Optional[str] = Header(default=None), x_api_key: Optional[str] = Header(default=None)):
@@ -78,7 +96,7 @@ def require_api_key(authorization: Optional[str] = Header(default=None), x_api_k
         raise HTTPException(status_code=401, detail="invalid api key")
 
 
-app = FastAPI(title="Ark Memory Widget", version="0.1.0")
+app = FastAPI(title="Ark Memory Widget", version="0.1.0", lifespan=lifespan)
 
 # mount UI static if built
 _DIST = Path(__file__).parent.parent / "ui" / "dist"
