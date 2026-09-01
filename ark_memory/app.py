@@ -141,6 +141,30 @@ async def get_hook():
     return FileResponse(str(p), media_type="text/x-python", filename="hook.py")
 
 
+@app.get("/install.sh")
+async def get_install_sh():
+    from fastapi.responses import FileResponse
+
+    p = Path(__file__).parent.parent / "scripts" / "install-skill.sh"
+    if p.exists():
+        return FileResponse(str(p), media_type="text/x-sh", filename="install.sh")
+    # fallback to install-hook
+    p2 = Path(__file__).parent.parent / "scripts" / "install-hook.sh"
+    if p2.exists():
+        return FileResponse(str(p2), media_type="text/x-sh", filename="install.sh")
+    raise HTTPException(status_code=404, detail="install.sh not found")
+
+
+@app.get("/install.ps1")
+async def get_install_ps1():
+    from fastapi.responses import FileResponse
+
+    p = Path(__file__).parent.parent / "scripts" / "install-skill.ps1"
+    if p.exists():
+        return FileResponse(str(p), media_type="text/plain", filename="install.ps1")
+    raise HTTPException(status_code=404, detail="install.ps1 not found")
+
+
 @app.get("/skill.md")
 async def get_skill():
     """Installable skill for any agent framework."""
