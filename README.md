@@ -143,14 +143,19 @@ sudo systemctl enable --now ark-memory.service
 curl http://127.0.0.1:8765/healthz
 ```
 
-**On any agent machine (MacBook Air, WSL, Windows, 30s):**
+**On any agent machine (MacBook Air, WSL, Windows, 30s) — one line, any OS, hook+MCP+skill:**
 
 ```bash
-# universal one-liner (installs skill to all frameworks at once)
-curl -fsSL http://192.168.68.75:8765/install.sh | bash
-# Windows: irm http://192.168.68.75:8765/install.ps1 | iex
+# cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed, wires hook+MCP+skill same as llamaccp)
+python -c "import urllib.request; exec(urllib.request.urlopen('http://192.168.68.75:8765/install.py').read().decode())"
+# fallback if homepuff2 not yet deployed:
+python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
 
-# or pip
+# OS-specific shorthands (same installer):
+curl -fsSL http://192.168.68.75:8765/install.sh | bash   # Linux/Mac/WSL
+irm http://192.168.68.75:8765/install.ps1 | iex          # Windows PowerShell
+
+# pip only (hook+MCP, no skill/opencode patch):
 pip install git+https://github.com/mekhastings/Arkivum.git
 export ARK_MEMORY_URL=http://192.168.68.75:8765
 # optional: export ARK_PROJECT=my-slug  # -> project:my-slug namespace
@@ -195,7 +200,7 @@ python -m ark_memory.hook --prompt "user question"
 # prints Relevant memories: - [tier] namespace: content
 ```
 
-No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memory/SKILL.md:1` is installable on any framework via `pip` or `curl /install.sh`.
+No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memory/SKILL.md:1` is installable on any framework via `python /install.py` (cross-platform) or `pip` or `curl /install.sh`.
 
 ---
 
@@ -211,7 +216,7 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 | `GET` | `/api/reflect` `/api/reflect/{id}` | list/status |
 | `GET` | `/export?namespace=&format=json|md` | snapshot |
 | `POST` | `/mcp` | MCP Streamable HTTP (tools) |
-| `GET` | `/hook.py` `/skill.md` `/install.sh` `/install.ps1` | replicable files |
+| `GET` | `/hook.py` `/skill.md` `/install.py` `/install.sh` `/install.ps1` | replicable files (`install.py` is cross-platform hook+MCP+skill) |
 | `GET` | `/healthz` `/ui` | health + `force-graph` UI |
 
 MCP tools mirror REST: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` `ark_memory/mcp.py:13`.
