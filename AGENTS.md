@@ -4,7 +4,13 @@ All agents (opencode, codex, muse, local) share **same** `memory-server` WAL at 
 
 ## Replicable Hook (single file, no per-agent code)
 
-Copy **one file** `ark_memory/hook.py` (stdlib only) to any client, set env, and call before LLM:
+**One-line setup (any OS, hook+MCP+skill):**
+```bash
+python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
+# fallback: https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py
+```
+
+Or copy **one file** `ark_memory/hook.py` (stdlib only) to any client, set env, and call before LLM:
 
 ```bash
 export ARK_MEMORY_URL=http://127.0.0.1:8765
