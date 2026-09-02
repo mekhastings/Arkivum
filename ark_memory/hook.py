@@ -129,15 +129,71 @@ def _keywords(q: str) -> str:
     # keep at least 1-2 keywords, fallback to original if all stopwords
     return " ".join(toks) if toks else q
 
+def _slugify(s: str) -> str:
+    import re as _re
+    s = s.strip().lower().replace("_", "-")
+    s = _re.sub(r"[^a-z0-9\-]+", "-", s)
+    s = _re.sub(r"-+", "-", s).strip("-")
+    return s[:64]
+
+
+def _detect_project() -> str | None:
+    """Auto-detect project slug from env or cwd git. Scoped: only project:slug when in that project dir."""
+    # explicit env wins
+    env = os.getenv("ARK_PROJECT") or os.getenv("PROJECT_SLUG")
+    if env and env.strip():
+        slug = _slugify(env.strip())
+        return slug if slug else None
+    # try git remote origin -> repo name
+    try:
+        import subprocess
+
+        # find git root
+        root = None
+        cwd = os.getcwd()
+        # walk up 4 levels looking for .git
+        for base in [cwd] + [os.path.join(cwd, *[".."] * i) for i in range(1, 5)]:
+            cand = os.path.join(os.path.abspath(base), ".git")
+            if os.path.exists(cand):
+                root = os.path.abspath(base)
+                break
+        if root:
+            # parse remote url
+            proc = subprocess.run(["git", "config", "--get", "remote.origin.url"], cwd=root, capture_output=True, text=True, timeout=1)
+            url = (proc.stdout or "").strip()
+            if url:
+                # handle https://github.com/owner/repo.git , git@github.com:owner/repo.git , /path/to/repo
+                tail = url.rstrip("/").split("/")[-1].removesuffix(".git").split(":")[-1]
+                slug = _slugify(tail)
+                if slug:
+                    return slug
+            # fallback to directory name of git root
+            slug = _slugify(os.path.basename(root))
+            if slug and slug not in {"src", "repo", "ark", "ark-memory", "ark-mem"}:
+                return slug
+    except Exception:
+        pass
+    # fallback to cwd basename (project dir) if not generic
+    try:
+        base = _slugify(os.path.basename(os.getcwd()))
+        if base and base not in {"home", "service-user", "src", "repo", "projects", "work", "code", "tmp", "ark", "ark-memory"}:
+            return base
+    except Exception:
+        pass
+    return None
+
+
 def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_per_ns: int = 2) -> str:
-    """Main hook: recall for prompt across namespaces, return injection text. Filtered, deduped, no extra stuff."""
+    """Main hook: recall for prompt across namespaces, return injection text. Filtered, deduped, no extra stuff.
+    World/coding always span projects; project:slug is scoped via auto-detect (cwd git) or ARK_PROJECT env.
+    """
     if not prompt or len(prompt.strip()) < 3:
         return ""
     # use keywords for recall, not full prompt with stopwords
     q = _keywords(prompt)
     if namespaces is None:
         namespaces = ["world", "coding"]
-        proj = os.getenv("ARK_PROJECT") or os.getenv("PROJECT_SLUG")
+        proj = _detect_project()
         if proj:
             namespaces.append(f"project:{proj}")
         low = prompt.lower()
@@ -159,8 +215,22 @@ def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_pe
             break
 
     if not all_mems:
-        mems = recall(q, namespace=None, limit=5)
-        all_mems = mems[:5]
+        # fallback: search all but keep scoping - only global namespaces + detected project:slug
+        # prevents project:other leaking into world queries
+        proj_fb = _detect_project()
+        mems = recall(q, namespace=None, limit=10)
+        filtered = []
+        for m in mems:
+            ns = (m.get("namespace") or "").strip()
+            if ns.startswith("project:"):
+                if proj_fb and ns == f"project:{proj_fb}":
+                    filtered.append(m)
+            else:
+                # global categories always allowed (world etc spans projects)
+                filtered.append(m)
+            if len(filtered) >= 5:
+                break
+        all_mems = filtered[:5]
 
     if not all_mems:
         return ""
