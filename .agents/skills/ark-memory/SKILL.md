@@ -10,15 +10,18 @@ All agents (`opencode`, `codex`, `claude`, `muse`, local) share **one** WAL on `
 
 ## Install (one-liner, works on any agent framework)
 
-**Universal (30s, any OS, any agent - opencode/codex/claude/muse):**
+**Universal (30s, any OS, any agent - opencode/codex/claude/muse) — hook+MCP+skill:**
 ```bash
-# Linux/Mac/WSL - auto-installs pip pkg + skill to ~/.agents/skills + ~/.config/opencode + ~/.codex + ~/.claude + opencode mcp
-curl -fsSL http://127.0.0.1:8765/install.sh | bash
-# Windows PowerShell
-irm http://127.0.0.1:8765/install.ps1 | iex
-# or: pip install git+https://github.com/mekhastings/Arkivum.git && bash scripts/install-skill.sh
+# cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed)
+python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
+# fallback if memory-server not yet deployed:
+python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
+
+# OS-specific shorthands (same installer):
+curl -fsSL http://127.0.0.1:8765/install.sh | bash   # Linux/Mac/WSL
+irm http://127.0.0.1:8765/install.ps1 | iex          # Windows PowerShell
 ```
-This installs the skill to **all** detected frameworks at once, so any agent on that machine shares `http://127.0.0.1:8765`.
+This installs `hook` + `MCP` (`ark-memory-local` + `ark-memory-remote`) + `skill` to **all** detected frameworks at once, so any agent on that machine shares `http://127.0.0.1:8765` `scripts/install.py:1`.
 
 **Option A - pip (manual):**
 ```bash
