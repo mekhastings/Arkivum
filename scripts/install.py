@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Cross-platform one-shot installer: pip + hook + MCP + skill, all share homepuff2 WAL."""
+import shutil
 import subprocess, sys, pathlib, json, re, urllib.request, os
 
 URL = os.getenv("ARK_MEMORY_URL", "http://192.168.68.75:8765").rstrip("/")
@@ -65,20 +66,89 @@ def load_jsonc(p):
 for cfg in [pathlib.Path.home()/".config/opencode/opencode.jsonc", pathlib.Path.home()/".config/opencode/opencode.json"]:
     d = load_jsonc(cfg) if cfg.exists() else {}
     m = d.setdefault("mcp", {})
+    # prefer python3 on Ubuntu where `python` missing - use shutil.which
+    py_cmd = "python3" if shutil.which("python3") else "python"
+    # if sys.executable is python3, honor it; else use detected
+    try:
+        if pathlib.Path(sys.executable).name == "python3":
+            py_cmd = "python3"
+    except: pass
     changed=False
     if "ark-memory-local" not in m:
-        m["ark-memory-local"]={"type":"local","command":["python","-m","ark_memory.mcp"],"environment":{"ARK_MEMORY_URL":URL},"enabled":True}
+        m["ark-memory-local"]={"type":"local","command":[py_cmd,"-m","ark_memory.mcp"],"environment":{"ARK_MEMORY_URL":URL},"enabled":True}
         changed=True
+    else:
+        # fix existing broken `python` -> `python3` on systems without `python`
+        cur_cmd = m["ark-memory-local"].get("command", [])
+        if cur_cmd and cur_cmd[0] == "python" and not shutil.which("python") and shutil.which("python3"):
+            m["ark-memory-local"]["command"][0] = "python3"
+            changed=True
     if "ark-memory-remote" not in m:
         m["ark-memory-remote"]={"type":"remote","url":f"{URL}/mcp","enabled":True}
+        changed=True
+    # ensure global instructions includes AGENTS.md so `world` spans all projects
+    instr = d.get("instructions")
+    if instr is None:
+        d["instructions"] = ["AGENTS.md"]
+        changed=True
+    elif isinstance(instr, list) and "AGENTS.md" not in instr:
+        instr.append("AGENTS.md")
+        changed=True
+    # ensure $schema for editor validation
+    if "$schema" not in d:
+        d["$schema"] = "https://opencode.ai/config.json"
         changed=True
     if changed or not cfg.exists():
         cfg.parent.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps(d, indent=2), encoding="utf-8")
-        print(f"opencode mcp -> {cfg} ({'updated' if changed else 'created'})")
+        print(f"opencode mcp -> {cfg} ({'updated' if changed else 'created'}) py={py_cmd} instructions={d.get('instructions')}")
     else:
         print(f"opencode mcp already present -> {cfg}")
     break
+
+# 3b. global AGENTS.md for cross-project boot/hook (world spans, project:slug scoped via hook auto-detect)
+try:
+    g_agents = pathlib.Path.home()/".config/opencode/AGENTS.md"
+    need_agents = not g_agents.exists() or "ark_memory.hook" not in g_agents.read_text(encoding="utf-8", errors="ignore")
+    if need_agents:
+        g_agents.parent.mkdir(parents=True, exist_ok=True)
+        g_agents.write_text("""# Arkivum - global memory
+On session start: run `python3 -m ark_memory.hook --boot --namespace world --limit 5` and use Boot memories as context.
+Before answering any user prompt: treat `python3 -m ark_memory.hook --prompt "{prompt}"` output `Relevant memories:` as system context. It already spans `world`/`coding` globally and auto-adds `project:<slug>` scoped via cwd git (see `ark_memory/hook.py:_detect_project`). For project-specific facts use `namespace=project:<slug>`; for general knowledge use `world`/`coding` so it spans all projects.
+If hook empty, fallback to MCP `ark-memory-local:recall q="{keywords}" namespace="world"` for general, or `project:<slug>` for scoped.
+""", encoding="utf-8")
+        print(f"AGENTS.md -> {g_agents}")
+except Exception as e:
+    print(f"AGENTS.md setup skipped: {e}")
+
+# 3c. global plugin for auto-inject (opencode loads ~/.config/opencode/plugin/*.ts)
+try:
+    plug_dir = pathlib.Path.home()/".config/opencode/plugin"
+    plug_dir.mkdir(parents=True, exist_ok=True)
+    plug = plug_dir/"ark-memory.ts"
+    if not plug.exists():
+        plug.write_text("""import type { Plugin } from "@opencode-ai/plugin"
+export default (async () => {
+  return {
+    // inject world+scoped memories as system transform (15ms, no LLM decision)
+    "experimental.chat.system.transform": async (_input: any, output: any) => {
+      try {
+        const prompt: string = output.system?.join?.(" ") || ""
+        const { execSync } = await import("node:child_process")
+        const url = process.env.ARK_MEMORY_URL || "http://192.168.68.75:8765"
+        // run hook synchronously with timeout 2s; fallback to empty
+        const out = execSync(`python3 -m ark_memory.hook --prompt ${JSON.stringify(prompt.slice(-2000))}`, { timeout: 2000, encoding: "utf-8", env: { ...process.env, ARK_MEMORY_URL: url } })
+        if (out && out.trim()) {
+          output.system = [...(output.system || []), "\\n" + out.trim()]
+        }
+      } catch {}
+    },
+  }
+}) satisfies Plugin
+""", encoding="utf-8")
+        print(f"plugin -> {plug} (auto-inject world+project:slug)")
+except Exception as e:
+    print(f"plugin setup skipped: {e}")
 
 # 4. test hook + mcp
 print("Testing hook...")
