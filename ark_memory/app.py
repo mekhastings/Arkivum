@@ -165,6 +165,16 @@ async def get_install_ps1():
     raise HTTPException(status_code=404, detail="install.ps1 not found")
 
 
+@app.get("/install.py")
+async def get_install_py():
+    from fastapi.responses import FileResponse
+
+    p = Path(__file__).parent.parent / "scripts" / "install.py"
+    if p.exists():
+        return FileResponse(str(p), media_type="text/x-python", filename="install.py")
+    raise HTTPException(status_code=404, detail="install.py not found")
+
+
 @app.get("/skill.md")
 async def get_skill():
     """Installable skill for any agent framework."""
