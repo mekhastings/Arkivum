@@ -4,11 +4,9 @@
 The system utilizes a high-concurrency SQLite configuration optimized for low-latency reads and reliable writes via WAL mode.
 
 ### Configuration Parameters
-- **Journal Mode:** `WAL` (Write-Ahead Logging)
-- **Synchronous:** `NORMAL`
-- **Temp Store:** `MEMORY`
-- **Cache Size:** `-8192` (approx 8MB)
-- **Foreign Keys:** `ON`
+- **Journal Mode:** `WAL` (Write-Ahead Logging) is mandatory to allow concurrent readers while a single writer holds the lock. Verified in `ark_memory/db.py`.
+- **Synchronous Mode:** `NORMAL` for optimal performance in WAL mode, ensuring integrity without the overhead of `FULL`. Verified in `ark_memory/db.py`.
+- **Journal Size Limit:** Set to 33554432 bytes (32MB) to manage log growth. Verified in `ark_memory/db.py`.
 - **Journal Size Limit:** `33554432` bytes
 
 ### Core Schema Entities
