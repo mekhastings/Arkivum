@@ -7,7 +7,6 @@ The system utilizes a high-concurrency SQLite configuration optimized for low-la
 - **Journal Mode:** `WAL` (Write-Ahead Logging) is mandatory to allow concurrent readers while a single writer holds the lock. Verified in `ark_memory/db.py`.
 - **Synchronous Mode:** `NORMAL` for optimal performance in WAL mode, ensuring integrity without the overhead of `FULL`. Verified in `ark_memory/db.py`.
 - **Journal Size Limit:** Set to 33554432 bytes (32MB) to manage log growth. Verified in `ark_memory/db.py`.
-- **Journal Size Limit:** `33554432` bytes
 
 ### Core Schema Entities
 - **memories**: The primary storage for all data points. Includes multi-tier classification (`working`, `episodic`, `learned`, `core`, `procedural`), namespace isolation, and importance scoring.
@@ -24,3 +23,8 @@ The system utilizes a high-concurrency SQLite configuration optimized for low-la
     - **Keyword:** FTS5 query on `memories_fts`.
     - **Relational:** Graph traversal via `entities` and `links`.
 4. **Reflection:** The reflection engine polls `reflect_queue`, updates status, and triggers memory consolidation/retrieval as needed.
+
+## Tiering Logic Integration (Task Chunk 2)
+- **Learned vs Core Identification:** Implemented in `ark_memory/tiering.py` and integrated into the `/api/retain` endpoint in `ark_memory/app.py`.
+- **Logic Flow:** Content is classified based on an importance score (>0.8) and frequency of appearance across contexts. "Core" content remains immutable constants, while "Learned" patterns are promoted from Episodic data.
+- **Persistence Mapping:** The `retain` method now dynamically assigns the correct tier value to the `memories` table during insertion.

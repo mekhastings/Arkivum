@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
-from .models import GraphEgoParams, MemoryOut, RetainRequest, Tier
+from ark_memory.tiering import identify_content_type, get_tier_transition
 
 # --- sanitization for FTS5 ---
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -189,12 +189,23 @@ async def get_skill():
 
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
 async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    # Logic to determine tier based on content and importance
+    importance = req.data.get("importance", 0.5)
+    kind = req.data.get("kind", "episodic")
+    content = req.data.get("content", "")
+    
+    # Calculate frequency (simplified for now, would ideally query DB)
+    frequency = 1 
+    
+    target_tier = identify_content_type(importance, kind, frequency)
+    
     mid = new_id()
     ts = now_ts()
     meta = json.dumps(req.metadata) if req.metadata else None
+    
     await db.execute(
         "INSERT INTO memories(id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (mid, req.tier.value, req.namespace, req.agent, req.kind, req.content, meta, req.importance, ts, ts, req.ttl_seconds),
+        (mid, target_tier, req.namespace, req.agent, req.kind, req.content, meta, req.importance, ts, ts, req.ttl_seconds),
     )
     # naive entity extraction for v1: hashtags and @mentions
     entities = []
