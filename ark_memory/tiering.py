@@ -1,5 +1,7 @@
 from typing import List, Dict, Any
 import time
+import aiosqlite
+from .db import new_id
 
 # Constants from memory_tiering_spec.md
 TIERS = ['working', 'episodic', 'learned', 'core', 'procedural']
@@ -39,6 +41,33 @@ def get_tier_transition(current_tier: str, importance: float, frequency: int) ->
         return 'learned'
         
     return current_tier
+
+async def migrate_memories(db: aiosqlite.Connection, source_tier: str, target_tier: str) -> int:
+    """
+    Batch moves memories between tiers while preserving FTS5 indexes.
+    The triggers in db.py handle the FTS5 index updates automatically 
+    on UPDATE/DELETE of the 'memories' table.
+    """
+    cur = await db.execute(
+        "UPDATE memories SET tier = ? WHERE tier = ?",
+        (target_tier, source_tier)
+    )
+    count = cur.rowcount
+    await db.commit()
+    return count
+
+async def promote_episodic_to_learned(db: aiosqlite.Connection, threshold_frequency: int = 3, threshold_importance: float = 0.8) -> int:
+    """
+    Heuristic engine: Promotes episodic memories to learned if they meet frequency/importance thresholds.
+    This implements Heuristic A from tier_transition_logic.md.
+    """
+    cur = await db.execute(
+        "UPDATE memories SET tier = 'learned' WHERE tier = 'episodic' AND importance >= ? AND frequency >= ?",
+        (threshold_importance, threshold_frequency)
+    )
+    count = cur.rowcount
+    await db.commit()
+    return count
 
 def get_tier_metadata(content_id: str) -> Dict[str, Any]:
     """
