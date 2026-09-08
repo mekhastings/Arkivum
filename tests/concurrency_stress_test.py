@@ -54,7 +54,17 @@ async def run_stress_test():
     await asyncio.gather(*tasks)
     print("Stress test completed.")
 
+async def test_run_stress_test():
+    await run_stress_test()
+
+async def test_run_stress_test():
+    await run_stress_test()
+
+async def test_run_stress_test():
+    await run_stress_test()
+
 if __name__ == "__main__":
+    import asyncio
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     try:

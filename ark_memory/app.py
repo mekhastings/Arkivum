@@ -190,9 +190,9 @@ async def get_skill():
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
 async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     # Logic to determine tier based on content and importance
-    importance = req.data.get("importance", 0.5)
-    kind = req.data.get("kind", "episodic")
-    content = req.data.get("content", "")
+    importance = req.importance
+    kind = req.kind
+    content = req.content
     
     # Calculate frequency (simplified for now, would ideally query DB)
     frequency = 1 
