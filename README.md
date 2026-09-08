@@ -267,3 +267,4 @@ See `.agents/skills/ark-memory/SKILL.md:80` for full taxonomy.
 MIT `LICENSE:1` - build for `homepuff2` `Macmini7,1` `Ubuntu 24.04.4` `4 CPUs 7.6GiB` `HDD` `wlp2s0`.
 
 > One file to replicate, one WAL to share, one hook to remember.
+CI Trigger Test
