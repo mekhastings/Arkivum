@@ -1,0 +1,54 @@
+[
+  {
+    "namespace": "core",
+    "tier": "core",
+    "kind": "fact",
+    "content": "System architecture uses a WAL-based SQLite database for persistent memory storage.",
+    "importance": 1.0,
+    "metadata": {
+      "architecture": "WAL",
+      "storage_engine": "SQLite"
+    }
+  },
+  {
+    "namespace": "core",
+    "tier": "core",
+    "kind": "fact",
+    "content": "Maximum concurrent agent connections are limited to 50 per namespace.",
+    "importance": 1.0,
+    "metadata": {
+      "limit_type": "concurrency",
+      "max_value": 50
+    }
+  },
+  {
+    "namespace": "core",
+    "tier": "core",
+    "kind": "fact",
+    "content": "The 'Core' tier is reserved for immutable architectural facts and global system limits.",
+    "importance": 1.0,
+    "metadata": {
+      "usage_policy": "immutable"
+    }
+  },
+  {
+    "namespace": "core",
+    "tier": "core",
+    "kind": "fact",
+    "content": "Memory retrieval priority: Core > Procedural > Learned > Working > Episodic.",
+    "importance": 1.0,
+    "metadata": {
+      "priority_order": ["core", "procedural", "learned", "working", "episodic"]
+    }
+  },
+  {
+    "namespace": "core",
+    "tier": "core",
+    "kind": "fact",
+    "content": "The system supports multi-agent orchestration via the ark-orchestration skill.",
+    "importance": 0.9,
+    "metadata": {
+      "feature_flag": "multi-agent-orchestration"
+    }
+  }
+]
