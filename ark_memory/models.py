@@ -51,3 +51,8 @@ class MemoryOut(BaseModel):
     created_at: int
     updated_at: int
     score: Optional[float] = None  # BM25 rank for recall
+
+RetainRequest.model_rebuild()
+RecallParams.model_rebuild()
+GraphEgoParams.model_rebuild()
+MemoryOut.model_rebuild()
