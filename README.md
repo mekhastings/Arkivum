@@ -102,7 +102,15 @@ python -m ark_memory.mcp --http --port 8766  # http://localhost:8766/mcp
 
 ---
 
-### Install for a new environment
+### Migration
+
+To seed the database with sample data across multiple namespaces and tiers, run the following script:
+
+```bash
+python -m ark_memory.seed_data
+```
+
+This will populate `user_prefs`, `session_context`, and `global_facts` namespaces with memories in `working`, `episodic`, `learned`, `core`, and `procedural` tiers.
 
 #### A. Same box as agents (agents + memory on one machine, e.g. `homepuff2` or `localhost`)
 
