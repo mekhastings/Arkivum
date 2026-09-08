@@ -31,3 +31,8 @@ The system must strictly adhere to the following tiering logic:
 1.  **Schema Hardening:** Finalize migration scripts for the 5-tier structure in `ark_memory/db.py`.
 2.  **Tier Transition Logic:** Implement automated "aging" logic to move data from Working $\rightarrow$ Episodic $\rightarrow$ Learned.
 3.  **Concurrency Stress Test:** Verify WAL integrity under a simulated load of 15 concurrent writers and 50+ readers (coordinated by @ark-qa).
+
+## 4. Task Chunk 2: Memory Tiering Spec Integration (Completed)
+*   **Data Access Mapping:** Integrated `identify_content_type` into the core `/api/retain` endpoint in `ark_memory/app.py`.
+*   **Learned vs Core Logic:** Implemented logic to distinguish between high-importance patterns ("Learned") and immutable constants ("Core").
+*   **Persistence Update:** Verified that all new memory entries are correctly tagged with their respective tier types during ingestion.
