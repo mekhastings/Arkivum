@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS memories (
   content TEXT NOT NULL,
   metadata_json TEXT,
   importance REAL NOT NULL,
+  frequency INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   ttl_seconds INTEGER
@@ -58,7 +59,6 @@ CREATE TABLE IF NOT EXISTS reflect_queue (
 CREATE INDEX IF NOT EXISTS idx_reflect_status ON reflect_queue(status, created_at);
 """
 
-
 async def init_db(db_path: str | Path) -> aiosqlite.Connection:  # type: ignore[no-any-unimported]
     db = await aiosqlite.connect(str(db_path))
     db.row_factory = aiosqlite.Row
@@ -68,10 +68,8 @@ async def init_db(db_path: str | Path) -> aiosqlite.Connection:  # type: ignore[
     await db.commit()
     return db
 
-
 def new_id() -> str:
     return uuid.uuid4().hex[:12]
-
 
 def now_ts() -> int:
     return int(time.time())

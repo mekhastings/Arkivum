@@ -1,0 +1,14 @@
+{
+    "promotion_thresholds": {
+        "episodic_to_learned": 3,
+        "working_to_episodic": "contextual",
+        "learned_to_core": "manual"
+    },
+    "weights": {
+        "frequency": 1.0,
+        "recency": 0.5,
+        "importance": 2.0
+    },
+    "decay_rate": 0.95,
+    "audit_log_path": "migration_audit.log"
+}
