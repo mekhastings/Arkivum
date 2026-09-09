@@ -9,12 +9,19 @@ from typing import Optional
 
 import aiosqlite
 from contextlib import asynccontextmanager
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Body
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
 from ark_memory.tiering import identify_content_type, get_tier_transition
+
+# --- Schema Rebuilds (Must happen immediately after imports) ---
+from ark_memory.schemas import RetainRequest, RecallParams, GraphEgoParams, MemoryOut, Tier
+RetainRequest.model_rebuild()
+RecallParams.model_rebuild()
+GraphEgoParams.model_rebuild()
+MemoryOut.model_rebuild()
 
 # --- sanitization for FTS5 ---
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -22,7 +29,7 @@ _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
 def sanitize_fts_query(q: str) -> str:
     # FTS5 query: use implicit AND (all tokens) to avoid "extra stuff" on multi-token queries.
     # Single-token queries should not over-return either; OR was too broad.
-    # Porter handles lowercasing; we prevent injection by stripping '"', ':' etc.
+    # Porter handles lowercasing; we prevent injection by stripping '\"', ':' etc.
     q = q.strip()
     if not q:
         return ""
@@ -35,7 +42,6 @@ def sanitize_fts_query(q: str) -> str:
     # Use AND so "SQLite WAL" only returns memories containing BOTH terms.
     return " AND ".join(parts) if parts else ""
 
-
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
 _keepalive = None  # type: ignore
 
@@ -45,11 +51,9 @@ def get_db_path() -> str:
         return _SHARED_MEM_URI
     return raw
 
-
 async def get_db():
     db_path = get_db_path()
     global _keepalive
-    # ensure shared-mem DB has a keeper connection so it persists across per-request closes
     if db_path == _SHARED_MEM_URI and _keepalive is None:
         _keepalive = await aiosqlite.connect(db_path, uri=True)
         _keepalive.row_factory = aiosqlite.Row
@@ -60,6 +64,14 @@ async def get_db():
                 pass
         await _keepalive.executescript(SCHEMA)
         await _keepalive.commit()
+    
+    # Use a connection pool or ensure we aren't creating too many concurrent connections 
+    # to the same file which causes 'database is locked'.
+    # For now, we use a single persistent connection for shared memory and 
+    # standard connections for others, but we must ensure they are handled correctly.
+    if db_path == _SHARED_MEM_URI:
+        return _keepalive
+
     db = await aiosqlite.connect(db_path, uri=True) if db_path.startswith("file:") else await aiosqlite.connect(db_path)
     db.row_factory = aiosqlite.Row
     for pragma in HDD_PRAGMAS:
@@ -67,13 +79,8 @@ async def get_db():
             await db.execute(pragma)
         except Exception:
             pass
-    # SCHEMA is IF NOT EXISTS, safe to run per-request but keep it for :memory: persistence
     await db.executescript(SCHEMA)
-    try:
-        yield db
-    finally:
-        await db.close()
-
+    return db
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore
@@ -86,7 +93,6 @@ async def lifespan(app: FastAPI):  # type: ignore
             pass
         _keepalive = None
 
-
 def require_api_key(authorization: Optional[str] = Header(default=None), x_api_key: Optional[str] = Header(default=None)):
     expected = os.getenv("ARK_API_KEY")
     if not expected:
@@ -94,7 +100,6 @@ def require_api_key(authorization: Optional[str] = Header(default=None), x_api_k
     provided = x_api_key or (authorization.removeprefix("Bearer ").strip() if authorization else None)
     if provided != expected:
         raise HTTPException(status_code=401, detail="invalid api key")
-
 
 app = FastAPI(title="Ark Memory Widget", version="0.1.0", lifespan=lifespan)
 
@@ -104,7 +109,6 @@ if _DIST.exists():
     app.mount("/ui", StaticFiles(directory=str(_DIST), html=True), name="ui")
 
 # mount MCP Streamable HTTP + SSE at /mcp for any agent (mixture: REST at /api + MCP at /mcp share same DB)
-# Use / as internal path when mounted at /mcp so POST http://host/mcp hits the MCP server
 try:
     from .mcp import get_mcp_server
 
@@ -126,11 +130,9 @@ try:
 except Exception:
     pass  # MCP optional, REST still works (mcp not installed in minimal env)
 
-
 @app.get("/healthz")
 async def healthz():
     return {"status": "ok", "version": "0.1.0"}
-
 
 @app.get("/hook.py")
 async def get_hook():
@@ -139,7 +141,6 @@ async def get_hook():
 
     p = Path(__file__).parent / "hook.py"
     return FileResponse(str(p), media_type="text/x-python", filename="hook.py")
-
 
 @app.get("/install.sh")
 async def get_install_sh():
@@ -154,7 +155,6 @@ async def get_install_sh():
         return FileResponse(str(p2), media_type="text/x-sh", filename="install.sh")
     raise HTTPException(status_code=404, detail="install.sh not found")
 
-
 @app.get("/install.ps1")
 async def get_install_ps1():
     from fastapi.responses import FileResponse
@@ -164,7 +164,6 @@ async def get_install_ps1():
         return FileResponse(str(p), media_type="text/plain", filename="install.ps1")
     raise HTTPException(status_code=404, detail="install.ps1 not found")
 
-
 @app.get("/install.py")
 async def get_install_py():
     from fastapi.responses import FileResponse
@@ -173,7 +172,6 @@ async def get_install_py():
     if p.exists():
         return FileResponse(str(p), media_type="text/x-python", filename="install.py")
     raise HTTPException(status_code=404, detail="install.py not found")
-
 
 @app.get("/skill.md")
 async def get_skill():
@@ -186,9 +184,8 @@ async def get_skill():
             return FileResponse(str(cand), media_type="text/markdown", filename="SKILL.md")
     raise HTTPException(status_code=404, detail="skill not found")
 
-
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
-async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+async def retain(req: RetainRequest = Body(...), db: aiosqlite.Connection = Depends(get_db)):
     # Logic to determine tier based on content and importance
     importance = req.importance
     kind = req.kind
@@ -217,7 +214,6 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
         await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id) VALUES (?,?,?,?,?)", (eid, label, typ, ns, mem_id))
     await db.commit()
     return {"id": mid}
-
 
 @app.get("/api/recall", dependencies=[Depends(require_api_key)])
 async def recall(
@@ -270,11 +266,9 @@ async def recall(
         })
     return {"results": results}
 
-
 @app.get("/api/search", dependencies=[Depends(require_api_key)])
 async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[Tier] = None, limit: int = 20, db=Depends(get_db)):  # type: ignore
     return await recall(q=q, namespace=namespace, tier=tier, limit=limit, db=db)
-
 
 @app.get("/api/graph/ego", dependencies=[Depends(require_api_key)])
 async def graph_ego(
@@ -342,7 +336,6 @@ async def graph_ego(
         "edges": [{"src": r["src"], "dst": r["dst"], "label": r["label"], "weight": r["weight"]} for r in edges],
     }
 
-
 @app.post("/api/reflect", dependencies=[Depends(require_api_key)])
 async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     # v1: queue only, no LLM call - usable before windows llamacpp is ready
@@ -352,7 +345,6 @@ async def reflect(namespace: str = Query(default="world"), goal: Optional[str] =
     await db.commit()
     return {"id": rid, "status": "pending", "namespace": namespace, "queued_at": ts, "note": "reflect queued - worker will call LLM when ARK_LLM_BASE_URL healthy and runner idle (ionice -c3)"}
 
-
 @app.get("/api/reflect/{rid}", dependencies=[Depends(require_api_key)])
 async def reflect_status(rid: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     cur = await db.execute("SELECT * FROM reflect_queue WHERE id = ?", (rid,))
@@ -360,7 +352,6 @@ async def reflect_status(rid: str, db: aiosqlite.Connection = Depends(get_db)): 
     if not row:
         raise HTTPException(status_code=404, detail="reflect job not found")
     return dict(row)
-
 
 @app.get("/api/reflect", dependencies=[Depends(require_api_key)])
 async def reflect_list(namespace: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
@@ -373,7 +364,6 @@ async def reflect_list(namespace: Optional[str] = None, db: aiosqlite.Connection
     cur = await db.execute(sql, params)
     rows = await cur.fetchall()
     return {"jobs": [dict(r) for r in rows]}
-
 
 @app.get("/export")
 async def export_snapshot(namespace: Optional[str] = None, format: str = Query(default="json", pattern="^(json|md)$"), db=Depends(get_db)):  # type: ignore
@@ -389,5 +379,5 @@ async def export_snapshot(namespace: Optional[str] = None, format: str = Query(d
         return JSONResponse([dict(r) for r in rows])
     md = []
     for r in rows:
-        md.append(f"## {r['id']} [{r['tier']}] {r['namespace']}\n\n{r['content']}\n")
-    return JSONResponse({"markdown": "\n".join(md)})
+        md.append(f"## {r['id']} [{r['tier']}] {r['namespace']}\\n\\n{r['content']}\\n")
+    return JSONResponse({"markdown": "\\n".join(md)})

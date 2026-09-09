@@ -1,58 +1,10 @@
-from enum import Enum
-from typing import Any, Dict, Optional
+from ark_memory.schemas import (
+    Tier,
+    RetainRequest,
+    RecallParams,
+    GraphEgoParams,
+    MemoryOut,
+)
 
-from pydantic import BaseModel, Field
-
-
-class Tier(str, Enum):
-    working = "working"
-    episodic = "episodic"
-    learned = "learned"
-    core = "core"
-    procedural = "procedural"
-
-
-class RetainRequest(BaseModel):
-    tier: Tier = Tier.episodic
-    namespace: str = Field(pattern=r"^[a-z0-9:_\-\.]+$", description="world|coding|music|art|visual-media|planning|project:slug")
-    content: str = Field(min_length=1, max_length=10000)
-    kind: str = Field(default="fact", max_length=32)
-    agent: Optional[str] = Field(default=None, max_length=64)
-    ttl_seconds: Optional[int] = Field(default=None, ge=0)
-    metadata: Optional[Dict[str, Any]] = None
-    importance: float = Field(default=0.5, ge=0.0, le=1.0)
-
-
-class RecallParams(BaseModel):
-    q: str = Field(min_length=1, max_length=500)
-    namespace: Optional[str] = None
-    tier: Optional[Tier] = None
-    limit: int = Field(default=20, ge=1, le=100)
-    semantic: bool = False  # gated, requires vec (v1 false)
-
-
-class GraphEgoParams(BaseModel):
-    center: str = Field(description="entity id")
-    hops: int = Field(default=2, ge=1, le=3)
-    limit: int = Field(default=80, ge=1, le=200)
-    namespace: Optional[str] = None
-    min_weight: float = Field(default=0.0, ge=0.0)
-
-
-class MemoryOut(BaseModel):
-    id: str
-    tier: Tier
-    namespace: str
-    agent: Optional[str]
-    kind: str
-    content: str
-    metadata: Optional[Dict[str, Any]]
-    importance: float
-    created_at: int
-    updated_at: int
-    score: Optional[float] = None  # BM25 rank for recall
-
-RetainRequest.model_rebuild()
-RecallParams.model_rebuild()
-GraphEgoParams.model_rebuild()
-MemoryOut.model_rebuild()
+# This file is now a proxy for schemas to maintain backward compatibility 
+# with existing imports in the codebase while resolving circularity issues.

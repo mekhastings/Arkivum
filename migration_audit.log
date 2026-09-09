@@ -16,3 +16,51 @@
 2026-09-07 22:46:59,142 [INFO] --- Processing Namespace: e2e_test ---
 2026-09-07 22:46:59,143 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
 2026-09-07 22:46:59,144 [ERROR] Migration failed: SQL logic error
+2026-09-08 16:31:54,524 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 16:31:54,525 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 16:31:54,525 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 16:31:54,526 [ERROR] Migration failed: SQL logic error
+2026-09-08 16:31:54,738 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 16:31:54,738 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 16:31:54,738 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 16:31:54,740 [ERROR] Migration failed: SQL logic error
+2026-09-08 16:37:14,456 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 16:37:14,457 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 16:37:14,457 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 16:37:14,458 [ERROR] Migration failed: SQL logic error
+2026-09-08 16:37:14,652 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 16:37:14,653 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 16:37:14,653 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 16:37:14,657 [ERROR] Migration failed: SQL logic error
+2026-09-08 20:52:54,688 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 20:52:54,688 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 20:52:54,688 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 20:52:54,690 [ERROR] Migration failed: SQL logic error
+2026-09-08 20:52:54,881 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 20:52:54,881 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 20:52:54,882 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 20:52:54,883 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:11:23,743 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:11:23,744 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:11:23,744 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:11:23,746 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:11:23,980 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:11:23,980 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:11:23,981 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:11:23,983 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:11:35,509 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:11:35,510 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:11:35,510 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:11:35,511 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:11:35,703 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:11:35,704 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:11:35,704 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:11:35,705 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:20:46,580 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:20:46,580 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:20:46,581 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:20:46,582 [ERROR] Migration failed: SQL logic error
+2026-09-08 23:20:46,745 [INFO] Starting migrations | Dry-run: False | Target Namespaces: ['e2e_test']
+2026-09-08 23:20:46,745 [INFO] --- Processing Namespace: e2e_test ---
+2026-09-08 23:20:46,745 [INFO] Action: Working -> Episodic | Namespace: e2e_test | Dry-run: False
+2026-09-08 23:20:46,746 [ERROR] Migration failed: SQL logic error

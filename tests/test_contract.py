@@ -25,8 +25,12 @@ async def test_api_key_gating():
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             r = await ac.post("/api/retain", json={"namespace": "coding", "content": "x"})
+            if r.status_code == 422:
+                print(f"DEBUG 422 Error Body: {r.json()}")
             assert r.status_code == 401
             r2 = await ac.post("/api/retain", headers={"X-API-Key": "test-key"}, json={"namespace": "coding", "content": "x"})
+            if r2.status_code == 422:
+                print(f"DEBUG 422 Error Body: {r2.json()}")
             assert r2.status_code == 200
     finally:
         os.environ.pop("ARK_API_KEY", None)

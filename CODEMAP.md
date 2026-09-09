@@ -1,0 +1,267 @@
+# Code map: Arkivum
+_Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read full files only to edit._
+
+## Tree
+- .gitignore
+- AGENTS.md
+- LICENSE (11 KB)
+- README.md (11 KB)
+- SETUP_memory-server.md
+- ark-memory-test.db (92 KB)
+- ark-memory.db
+- ark_memory.db (84 KB)
+- backend_map.md
+- debug_db.py
+- discovery_summary.md
+- handoff_M3.md
+- handoff_M4.md
+- implementation_roadmap.md (4 KB)
+- init_test_db.py
+- inspect_db.py
+- memory-widget-spec.md (10 KB)
+- memory_tiering_spec.md
+- migration_audit.log
+- planning_retro.md
+- pyproject.toml
+- quality_baseline.md
+- setup_test_data.py
+- sprint1_retro.md
+- status_tracker.md
+- tier_transition_logic.md
+- ui_map.md
+- .agents/
+  - skills/
+    - ark-memory/
+      - SKILL.md (6 KB)
+- .github/
+  - workflows/
+    - ci.yml (5 KB)
+- .pytest_cache/
+  - .gitignore
+  - CACHEDIR.TAG
+  - README.md
+  - v/
+    - cache/
+      - lastfailed
+      - nodeids
+- ark_memory/
+  - __init__.py
+  - admin_guide.md
+  - app.py (15 KB)
+  - core_seeds.json
+  - db.py
+  - heuristics_config.json
+  - hook.py (10 KB)
+  - logic.py
+  - mcp.py (16 KB)
+  - migration.py (6 KB)
+  - models.py
+  - seed_data.py
+  - test_tiering.py
+  - tiering.py
+  - tests/
+    - test_tiering.py
+- assets/
+  - logo.svg
+- deploy/
+  - Caddyfile.example
+  - ark-memory.service
+  - cron-nightly.sh
+- scripts/
+  - install-hook.sh
+  - install-skill.ps1
+  - install-skill.sh (6 KB)
+  - install.py (7 KB)
+- tests/
+  - __init__.py
+  - concurrency_stress_test.py
+  - conftest.py
+  - e2e_migration_test.py (4 KB)
+  - shadow_mode_sim.py
+  - test_contract.py
+  - test_graph_unit.py (4 KB)
+  - test_integration.py
+  - test_recall_unit.py
+  - test_reflect_queue.py
+  - test_ui_contract.py
+- ui/
+  - index.html
+  - package.json
+  - vite.config.js
+  - src/
+    - ark-memory-browser.js (7 KB)
+    - ark-memory-browser.test.js
+
+## Symbols
+### `debug_db.py`
+- def `main` :5
+
+### `init_test_db.py`
+- def `simulate_interaction` :9
+- def `main` :45
+
+### `inspect_db.py`
+- def `main` :4
+
+### `ark_memory\app.py`
+- def `sanitize_fts_query` :22
+- def `get_db_path` :42
+- def `get_db` :49
+- def `lifespan` :82
+- def `require_api_key` :93
+- def `healthz` :134
+- def `get_hook` :139
+- def `get_install_sh` :148
+- def `get_install_ps1` :162
+- def `get_install_py` :172
+- def `get_skill` :182
+- def `retain` :194
+- def `recall` :226
+- def `search_alias` :278
+- def `graph_ego` :283
+- def `reflect` :350
+- def `reflect_status` :360
+- def `reflect_list` :369
+- def `export_snapshot` :382
+
+### `ark_memory\db.py`
+- def `init_db` :62
+- def `new_id` :71
+- def `now_ts` :74
+
+### `ark_memory\hook.py`
+- def `_base_url` :28
+- def `_headers` :32
+- def `recall` :40
+- def `boot` :60
+- def `_clean_content` :76
+- def `format_memories` :90
+- def `_keywords` :126
+- def `_slugify` :132
+- def `_detect_project` :140
+- def `inject_for_prompt` :186
+- def `main` :241
+
+### `ark_memory\logic.py`
+- def `identify_content_type` :9
+- def `get_tier_transition` :25
+- def `migrate_memories` :45
+- def `promote_episodic_to_learned` :59
+- def `get_tier_metadata` :72
+
+### `ark_memory\mcp.py`
+- def `_sanitize_fts_query` :27
+- def `sanitize_fts_query` :32
+- def `get_db_path` :34
+- def `_use_http_proxy` :56
+- def `_http_get` :67
+- def `_http_post` :77
+- def `_http_headers` :87
+- def `_db_execute` :95
+- def `create_mcp_server` :107
+- def `remember` :113
+- def `recall` :149
+- def `graph_ego` :191
+- def `reflect` :235
+- def `status` :252
+- def `boot` :268
+- def `get_mcp_server` :309
+
+### `ark_memory\migration.py`
+- def `log_migration_action` :20
+- def `migrate_working_to_episodic` :34
+- def `migrate_episodic_to_learned_heuristic_a` :54
+- def `migrate_learned_to_core` :77
+- def `run_batch_migrations` :101
+
+### `ark_memory\models.py`
+- class `Tier` :6
+- class `RetainRequest` :13
+- class `RecallParams` :23
+- class `GraphEgoParams` :30
+- class `MemoryOut` :37
+
+### `ark_memory\seed_data.py`
+- def `seed_database` :72
+
+### `ark_memory\test_tiering.py`
+- def `test_identify_core_procedural` :4
+- def `test_identify_learned` :9
+- def `test_identify_default` :15
+- def `test_tier_transition_working_to_episodic` :19
+- def `test_tier_transition_episodic_to_learned` :23
+- def `test_tier_transition_stay` :29
+
+### `ark_memory\tiering.py`
+- def `identify_content_type` :9
+- def `get_tier_transition` :25
+- def `migrate_memories` :45
+- def `promote_episodic_to_learned` :59
+- def `get_tier_metadata` :72
+
+### `ark_memory\tests\test_tiering.py`
+- class `TestMemoryTierTransitions` :8
+- def `asyncSetUp` :9
+- def `asyncTearDown` :13
+- def `test_migration_working_to_episodic` :18
+- def `test_promotion_heuristic` :36
+
+### `scripts\install.py`
+- def `load_jsonc` :49
+
+### `tests\concurrency_stress_test.py`
+- def `agent_task` :12
+- def `run_stress_test` :47
+- def `test_run_stress_test` :57
+
+### `tests\conftest.py`
+- def `_cleanup_keepalive` :5
+
+### `tests\e2e_migration_test.py`
+- def `simulate_interaction` :9
+- def `run_e2e_migration` :28
+- def `test_run_e2e_migration` :95
+
+### `tests\shadow_mode_sim.py`
+- def `simulate_interaction` :15
+- def `main` :52
+
+### `tests\test_contract.py`
+- def `test_openapi_and_healthz` :8
+- def `test_api_key_gating` :22
+
+### `tests\test_graph_unit.py`
+- def `test_graph_ego_windowing_hops_and_limit` :10
+- def `test_graph_ego_returns_limited_hops_window` :21
+- def `test_graph_ego_respects_min_weight_and_namespace` :58
+- def `test_graph_ego_404_for_missing_center` :81
+
+### `tests\test_integration.py`
+- def `test_wal_roundtrip_and_concurrent_readers` :19
+- def `reader` :28
+- def `test_performance_thresholds` :43
+
+### `tests\test_recall_unit.py`
+- def `test_recall_returns_bm25_ranked_for_namespace` :12
+- def `test_recall_filters_tier_and_respects_ttl` :29
+- def `test_sanitize_fts_query_prevents_injection` :43
+- def `test_retain_validates_namespace_pattern` :55
+
+### `tests\test_reflect_queue.py`
+- def `test_reflect_queues_without_llm` :7
+
+### `tests\test_ui_contract.py`
+- def `test_ui_views_map_to_api` :8
+
+### `ui\src\ark-memory-browser.js`
+- func `apiBase` :35
+- func `recall` :39
+- func `ego` :47
+- class `ArkMemoryBrowser` :55
+- method `constructor` :58
+- method `connectedCallback` :66
+- method `attributeChangedCallback` :89
+- method `setView` :91
+- method `doRecall` :100
+- method `initGraph` :113
+- method `doGraph` :128

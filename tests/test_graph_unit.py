@@ -1,9 +1,12 @@
 """Unit tests for windowed graph - hops/limit/weight invariants."""
 import pytest
+import time
+import os
+import tempfile
+import aiosqlite
 from httpx import AsyncClient, ASGITransport
 from ark_memory.app import app
 from ark_memory.db import init_db
-import tempfile, os
 
 @pytest.mark.unit
 @pytest.mark.asyncio
@@ -14,7 +17,6 @@ async def test_graph_ego_windowing_hops_and_limit():
         pass  # placeholder for isolated logic below - actual test uses file DB
 
 # isolated file DB test for graph invariants (close to question)
-import aiosqlite
 
 @pytest.mark.unit
 @pytest.mark.asyncio
@@ -32,6 +34,8 @@ async def test_graph_ego_returns_limited_hops_window():
             await db.execute("INSERT INTO links(src,dst,weight) VALUES (?,?,?)", (s,d,w))
         await db.commit()
         await db.close()
+        import time
+        time.sleep(0.1) # Give aiosqlite a moment to release the file handle on Windows
 
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             r = await ac.get("/api/graph/ego", params={"center": "A", "hops": 1, "limit": 10})
@@ -48,7 +52,11 @@ async def test_graph_ego_returns_limited_hops_window():
             assert len(r3.json()["nodes"]) == 2
             assert r3.json()["nodes"][0]["id"] == "A"
     finally:
-        os.unlink(path)
+        try:
+            os.unlink(path)
+        except PermissionError:
+            time.sleep(1.0) # Longer sleep for Windows file release
+            os.unlink(path)
         os.environ.pop("ARK_DB", None)
 
 @pytest.mark.unit
@@ -72,7 +80,12 @@ async def test_graph_ego_respects_min_weight_and_namespace():
             ids2 = {n["id"] for n in r2.json()["nodes"]}
             assert "Z" not in ids2
     finally:
-        os.unlink(path); os.environ.pop("ARK_DB", None)
+        try:
+            os.unlink(path)
+        except PermissionError:
+            time.sleep(1.0) # Longer sleep for Windows file release
+            os.unlink(path)
+        os.environ.pop("ARK_DB", None)
 
 @pytest.mark.unit
 @pytest.mark.asyncio
