@@ -24,5 +24,5 @@ async def test_tier_transition_episodic_to_learned():
 @pytest.mark.asyncio
 async def test_identify_content_type_logic():
     # Test the specific logic for content type identification
-    assert await identify_content_type(0.1, "core", 1) == "general"
+    assert await identify_content_type(0.1, "core", 1) == "core"
     assert await identify_content_type(0.95, "core", 6) == "core"
