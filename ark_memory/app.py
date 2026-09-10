@@ -191,12 +191,10 @@ async def retain(req: RetainRequest = Body(...), db: aiosqlite.Connection = Depe
     kind = req.kind
     content = req.content
     
-    # Calculate frequency (simplified for now, would ideally query DB)
-    frequency = 1 
-    
-    target_tier = await identify_content_type(importance, kind, frequency)
-    if target_tier == "general":
-        target_tier = "working"
+    # Tier is explicit on the request contract — honor it. Auto-tiering
+    # (identify_content_type) ignored req.tier, storing everything as
+    # working and breaking tier-filtered recall.
+    target_tier = req.tier.value
     
     mid = new_id()
     ts = now_ts()
