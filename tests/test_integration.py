@@ -54,6 +54,7 @@ async def test_performance_thresholds(tmp_path=None):
             await db.execute("INSERT INTO memories(id,tier,namespace,content,metadata_json,importance,created_at,updated_at,kind) VALUES (?,?,?,?,?,?,?,?,?)",
                              (f"id{i}", "episodic", "coding", f"content number {i} with keyword alpha", None, 0.5, int(time.time()), int(time.time()), "fact"))
         await db.commit()
+        # Ensure connection is closed before further use or unlinking
         await db.close()
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
             start = time.perf_counter()
@@ -67,11 +68,19 @@ async def test_performance_thresholds(tmp_path=None):
                 await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace) VALUES (?,?,?,?)", (nid,nid,"node","coding"))
             for i in range(199):
                 await db.execute("INSERT OR IGNORE INTO links(src,dst,weight) VALUES (?,?,?)", (f"N{i}", f"N{i+1}", 1.0))
-            await db.commit(); await db.close()
+            await db.commit()
+            await db.close()
             start = time.perf_counter()
             r2 = await ac.get("/api/graph/ego", params={"center": "N0", "hops": 2, "limit": 80})
             elapsed2 = (time.perf_counter() - start) * 1000
             assert r2.status_code == 200
             assert elapsed2 < 50
     finally:
-        os.unlink(path); os.environ.pop("ARK_DB", None)
+        # Close any remaining connections if they exist, then unlink
+        try:
+            if 'db' in locals():
+                await db.close()
+        except Exception:
+            pass
+        os.unlink(path)
+        os.environ.pop("ARK_DB", None)

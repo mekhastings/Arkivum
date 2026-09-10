@@ -1,9 +1,10 @@
 # Code map: Arkivum
-_Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
 - AGENTS.md
+- CODEMAP.md (6 KB)
 - LICENSE (11 KB)
 - README.md (11 KB)
 - SETUP_memory-server.md
@@ -20,7 +21,7 @@ _Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read 
 - inspect_db.py
 - memory-widget-spec.md (10 KB)
 - memory_tiering_spec.md
-- migration_audit.log
+- migration_audit.log (5 KB)
 - planning_retro.md
 - pyproject.toml
 - quality_baseline.md
@@ -56,6 +57,7 @@ _Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read 
   - mcp.py (16 KB)
   - migration.py (6 KB)
   - models.py
+  - schemas.py
   - seed_data.py
   - test_tiering.py
   - tiering.py
@@ -104,25 +106,25 @@ _Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read 
 - def `main` :4
 
 ### `ark_memory\app.py`
-- def `sanitize_fts_query` :22
-- def `get_db_path` :42
-- def `get_db` :49
-- def `lifespan` :82
-- def `require_api_key` :93
+- def `sanitize_fts_query` :29
+- def `get_db_path` :48
+- def `get_db` :54
+- def `lifespan` :86
+- def `require_api_key` :96
 - def `healthz` :134
-- def `get_hook` :139
-- def `get_install_sh` :148
-- def `get_install_ps1` :162
-- def `get_install_py` :172
-- def `get_skill` :182
-- def `retain` :194
-- def `recall` :226
-- def `search_alias` :278
-- def `graph_ego` :283
-- def `reflect` :350
-- def `reflect_status` :360
-- def `reflect_list` :369
-- def `export_snapshot` :382
+- def `get_hook` :138
+- def `get_install_sh` :146
+- def `get_install_ps1` :159
+- def `get_install_py` :168
+- def `get_skill` :177
+- def `retain` :188
+- def `recall` :219
+- def `search_alias` :270
+- def `graph_ego` :274
+- def `reflect` :340
+- def `reflect_status` :349
+- def `reflect_list` :357
+- def `export_snapshot` :369
 
 ### `ark_memory\db.py`
 - def `init_db` :62
@@ -174,12 +176,12 @@ _Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read 
 - def `migrate_learned_to_core` :77
 - def `run_batch_migrations` :101
 
-### `ark_memory\models.py`
-- class `Tier` :6
-- class `RetainRequest` :13
-- class `RecallParams` :23
-- class `GraphEgoParams` :30
-- class `MemoryOut` :37
+### `ark_memory\schemas.py`
+- class `Tier` :5
+- class `RetainRequest` :12
+- class `RecallParams` :22
+- class `GraphEgoParams` :29
+- class `MemoryOut` :36
 
 ### `ark_memory\seed_data.py`
 - def `seed_database` :72
@@ -231,10 +233,10 @@ _Generated 2026-09-08 21:19, 73 files, ~395 KB. Symbols with line numbers; read 
 - def `test_api_key_gating` :22
 
 ### `tests\test_graph_unit.py`
-- def `test_graph_ego_windowing_hops_and_limit` :10
-- def `test_graph_ego_returns_limited_hops_window` :21
-- def `test_graph_ego_respects_min_weight_and_namespace` :58
-- def `test_graph_ego_404_for_missing_center` :81
+- def `test_graph_ego_windowing_hops_and_limit` :13
+- def `test_graph_ego_returns_limited_hops_window` :23
+- def `test_graph_ego_respects_min_weight_and_namespace` :64
+- def `test_graph_ego_404_for_missing_center` :92
 
 ### `tests\test_integration.py`
 - def `test_wal_roundtrip_and_concurrent_readers` :19
