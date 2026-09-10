@@ -1,5 +1,5 @@
 # Code map: Arkivum
-_Generated 2026-09-10 10:21, 128 files, ~5615 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 12:24, 128 files, ~5613 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
@@ -198,11 +198,9 @@ _Generated 2026-09-10 10:21, 128 files, ~5615 KB. Symbols with line numbers; rea
 - def `main` :241
 
 ### `ark_memory\logic.py`
-- def `identify_content_type` :9
-- def `get_tier_transition` :25
-- def `migrate_memories` :45
-- def `promote_episodic_to_learned` :59
-- def `get_tier_metadata` :72
+- def `identify_content_type` :6
+- def `get_tier_transition` :13
+- def `get_tier_metadata` :20
 
 ### `ark_memory\mcp.py`
 - def `_sanitize_fts_query` :27
