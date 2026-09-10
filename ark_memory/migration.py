@@ -46,7 +46,7 @@ def migrate_working_to_episodic(db, namespace: str, dry_run: bool = False) -> in
     
     db.execute(query, params)
     db.commit()
-    # In sqlite3, we can't easily get rowcount from execute(), but for migration logic it's sufficient to know it ran.
+    # The triggers in db.py handle FTS5 synchronization automatically on update.
     logger.info(f"Moved items from Working to Episodic in {namespace}.")
     log_migration_action(db, namespace, "Working->Episodic", 0, True)
     return 0
