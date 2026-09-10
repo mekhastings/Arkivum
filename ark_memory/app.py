@@ -194,7 +194,7 @@ async def retain(req: RetainRequest = Body(...), db: aiosqlite.Connection = Depe
     # Calculate frequency (simplified for now, would ideally query DB)
     frequency = 1 
     
-    target_tier = identify_content_type(importance, kind, frequency)
+    target_tier = await identify_content_type(importance, kind, frequency)
     
     mid = new_id()
     ts = now_ts()
