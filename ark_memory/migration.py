@@ -47,6 +47,8 @@ def migrate_working_to_episodic(db, namespace: str, dry_run: bool = False) -> in
     db.execute(query, params)
     db.commit()
     # The triggers in db.py handle FTS5 synchronization automatically on update.
+# NOTE: This is being transitioned to manual sync for production stability during migrations.
+
     logger.info(f"Moved items from Working to Episodic in {namespace}.")
     log_migration_action(db, namespace, "Working->Episodic", 0, True)
     return 0
