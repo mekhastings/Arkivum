@@ -35,7 +35,7 @@ async def test_recall_filters_tier_and_respects_ttl():
         assert len(r.json()["results"]) == 0
         # durable core should remain
         await ac.post("/api/retain", json={"namespace": "planning", "tier": "core", "content": "durable planning core"})
-        r2 = await ac.get("/api/recall", params={"q": "durable", "tier": "core"})
+        r2 = await ac.get("/api/recall", params={"q": "durable", "tier": "core", "namespace": "planning"})
         assert len(r2.json()["results"]) == 1
 
 @pytest.mark.unit
