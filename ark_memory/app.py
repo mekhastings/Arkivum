@@ -195,6 +195,8 @@ async def retain(req: RetainRequest = Body(...), db: aiosqlite.Connection = Depe
     frequency = 1 
     
     target_tier = await identify_content_type(importance, kind, frequency)
+    if target_tier == "general":
+        target_tier = "working"
     
     mid = new_id()
     ts = now_ts()
