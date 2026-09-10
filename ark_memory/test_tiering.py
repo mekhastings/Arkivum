@@ -4,9 +4,9 @@ from ark_memory.tiering import identify_content_type, get_tier_transition
 @pytest.mark.asyncio
 async def test_identify_core_procedural():
     # Core and Procedural should be returned directly regardless of importance/frequency
-    assert identify_content_type(1.0, "core", 1) == "core"
-    assert identify_content_type(0.8, "procedural", 4) == "procedural"
-    assert identify_content_type(0.5, "general", 2) == "general"
+    assert await identify_content_type(1.0, "core", 1) == "core"
+    assert await identify_content_type(0.8, "procedural", 4) == "procedural"
+    assert await identify_content_type(0.5, "general", 2) == "general"
 
 @pytest.mark.asyncio
 async def test_tier_transition_working_to_episodic():
@@ -24,5 +24,5 @@ async def test_tier_transition_episodic_to_learned():
 @pytest.mark.asyncio
 async def test_identify_content_type_logic():
     # Test the specific logic for content type identification
-    assert identify_content_type(0.1, "core", 1) == "general"
-    assert identify_content_type(0.95, "core", 6) == "core"
+    assert await identify_content_type(0.1, "core", 1) == "general"
+    assert await identify_content_type(0.95, "core", 6) == "core"
