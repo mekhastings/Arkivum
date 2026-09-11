@@ -1,5 +1,5 @@
 # Code map: Arkivum
-_Generated 2026-09-10 13:39, 128 files, ~5613 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 16:32, 128 files, ~5613 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
@@ -72,7 +72,7 @@ _Generated 2026-09-10 13:39, 128 files, ~5613 KB. Symbols with line numbers; rea
 - inspect_db.py
 - memory-widget-spec.md (10 KB)
 - memory_tiering_spec.md
-- migration_audit.log (11 KB)
+- migration_audit.log (12 KB)
 - planning_retro.md
 - pyproject.toml
 - quality_baseline.md
@@ -171,13 +171,13 @@ _Generated 2026-09-10 13:39, 128 files, ~5613 KB. Symbols with line numbers; rea
 - def `get_install_py` :168
 - def `get_skill` :177
 - def `retain` :188
-- def `recall` :221
-- def `search_alias` :272
-- def `graph_ego` :276
-- def `reflect` :342
-- def `reflect_status` :351
-- def `reflect_list` :359
-- def `export_snapshot` :371
+- def `recall` :219
+- def `search_alias` :270
+- def `graph_ego` :274
+- def `reflect` :340
+- def `reflect_status` :349
+- def `reflect_list` :357
+- def `export_snapshot` :369
 
 ### `ark_memory\db.py`
 - def `init_db` :74
