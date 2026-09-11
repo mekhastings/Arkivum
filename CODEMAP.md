@@ -1,5 +1,5 @@
 # Code map: Arkivum
-_Generated 2026-09-10 16:32, 128 files, ~5613 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
@@ -100,7 +100,7 @@ _Generated 2026-09-10 16:32, 128 files, ~5613 KB. Symbols with line numbers; rea
 - ark_memory/
   - __init__.py
   - admin_guide.md
-  - app.py (15 KB)
+  - app.py (16 KB)
   - core_seeds.json
   - db.py
   - heuristics_config.json
@@ -159,25 +159,25 @@ _Generated 2026-09-10 16:32, 128 files, ~5613 KB. Symbols with line numbers; rea
 - def `main` :4
 
 ### `ark_memory\app.py`
-- def `sanitize_fts_query` :29
-- def `get_db_path` :48
-- def `get_db` :54
-- def `lifespan` :86
-- def `require_api_key` :96
-- def `healthz` :134
-- def `get_hook` :138
-- def `get_install_sh` :146
-- def `get_install_ps1` :159
-- def `get_install_py` :168
-- def `get_skill` :177
-- def `retain` :188
-- def `recall` :219
-- def `search_alias` :270
-- def `graph_ego` :274
-- def `reflect` :340
-- def `reflect_status` :349
-- def `reflect_list` :357
-- def `export_snapshot` :369
+- def `sanitize_fts_query` :30
+- def `get_db_path` :50
+- def `get_db` :56
+- def `lifespan` :104
+- def `require_api_key` :115
+- def `healthz` :153
+- def `get_hook` :157
+- def `get_install_sh` :165
+- def `get_install_ps1` :178
+- def `get_install_py` :187
+- def `get_skill` :196
+- def `retain` :207
+- def `recall` :238
+- def `search_alias` :289
+- def `graph_ego` :293
+- def `reflect` :359
+- def `reflect_status` :368
+- def `reflect_list` :376
+- def `export_snapshot` :388
 
 ### `ark_memory\db.py`
 - def `init_db` :74
