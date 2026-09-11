@@ -66,6 +66,10 @@ async def get_tier_transition(current_tier: str, importance: float, frequency: i
 
 async def identify_content_type(importance: float, content_type: str, frequency: int) -> str:
     """Identifies the core procedural type of a memory."""
+    if content_type == "core":
+        return "core"
+    if content_type == "procedural":
+        return "procedural"
     if importance > 0.9 and frequency >= 5:
         return "core"
     if importance > 0.7 and frequency >= 3:

@@ -43,6 +43,7 @@ END;
 
 -- Trigger for updates is removed to prevent SQL logic errors during batch migrations.
 -- Manual sync will be handled by the migration engine.
+-- NOTE: FTS5 synchronization is now manual; triggers are disabled to ensure consistency during large-scale migrations.
 
 CREATE TABLE IF NOT EXISTS memory_vec (id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, embedding BLOB);
 

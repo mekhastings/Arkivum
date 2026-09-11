@@ -20,9 +20,11 @@ jobs:
           timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
           echo "EXIT:$?"
 
+  # development branch -> dev instance :8766, main branch -> prod instance :8765.
+  # PRs never deploy (pull_request ref is refs/pull/N/merge, matches neither).
   deploy-memory-server:
     needs: test
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development'
     runs-on: self-hosted
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +36,13 @@ jobs:
           node-version: "20"
       - run: |
           set -e
-          echo "=== deploy: setup-python python=$(python --version) node=$(node --version) ==="
+          if [ "${{ github.ref }}" = "refs/heads/development" ]; then
+            APP_DIR=/opt/ark-memory-dev; SVC=ark-memory-dev; PORT=8766
+          else
+            APP_DIR=/opt/ark-memory; SVC=ark-memory; PORT=8765
+          fi
+          echo "=== deploy ${{ github.ref }} -> $APP_DIR :$PORT ($SVC) ==="
+          echo "=== setup: python=$(python --version) node=$(node --version) ==="
           python -m venv .venv
           .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx mcp
           echo "=== build UI (force-graph) ==="
@@ -52,35 +60,39 @@ jobs:
           else
             echo "no ui/package.json"
           fi
-          echo "=== ensure /srv dirs ==="
-          sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
-          ls -ld /opt/ark-memory 2>&1 | head -5
-          echo "=== rsync code ==="
-          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || cp -a . /opt/ark-memory/ || true
-          ls -l /opt/ark-memory/ark_memory/app.py 2>&1 | head -5
-          echo "=== create /srv venv (clear old to avoid 203) ==="
-          rm -rf /opt/ark-memory/.venv 2>/dev/null || sudo -n rm -rf /srv/ark_memory/.venv 2>/dev/null || true
+          echo "=== rsync code to $APP_DIR ==="
+          sudo -n mkdir -p "$APP_DIR" /var/backups/ark-memory || mkdir -p "$APP_DIR" /var/backups/ark-memory || true
+          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ "$APP_DIR/" || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ "$APP_DIR/" || cp -a . "$APP_DIR/" || true
+          ls -l "$APP_DIR/ark_memory/app.py" 2>&1 | head -5
+          echo "=== rebuild $APP_DIR venv (clear old to avoid 203) ==="
+          rm -rf "$APP_DIR/.venv" 2>/dev/null || sudo -n rm -rf "$APP_DIR/.venv" 2>/dev/null || true
           # try system python3.12 first (stable /usr/bin), fallback to setup-python
           if command -v python3.12 >/dev/null 2>&1; then PY=python3.12; else PY=python; fi
           echo "using PY=$PY $($PY --version)"
-          $PY -m venv --copies /opt/ark-memory/.venv || $PY -m venv /srv/ark_memory/.venv
-          ls -l /opt/ark-memory/.venv/bin/python* 2>&1 | head -5
-          if test -L /opt/ark-memory/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f /opt/ark-memory/.venv/bin/python) /tmp/pybin && cp /tmp/pybin /srv/ark_memory/.venv/bin/python3.11.real && ln -sf python3.11.real /opt/ark-memory/.venv/bin/python || true; fi
-          /opt/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx mcp
-          ls -lh /srv/ark_memory/.venv/bin/uvicorn /srv/ark_memory/.venv/bin/python* 2>&1 | head -10
+          $PY -m venv --copies "$APP_DIR/.venv" || $PY -m venv "$APP_DIR/.venv"
+          ls -l "$APP_DIR/.venv/bin/python"* 2>&1 | head -5
+          "$APP_DIR/.venv/bin/pip" install fastapi "uvicorn[standard]" aiosqlite pydantic httpx mcp
           echo "=== test venv ==="
-          /opt/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
-          /opt/ark-memory/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
-          sudo -u service-user /srv/ark_memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -20 || echo "ark import failed"
-          echo "=== manual uvicorn test (bypass systemd) ==="
-          timeout 5 sudo -u service-user bash -c 'cd /opt/ark-memory && /srv/ark_memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info' 2>&1 | head -40 || true
-          curl -s @url:`http://127.0.0.1:8766/healthz` 2>&1 | head -5 || echo "manual 8766 not up (expected if timeout)"
-          echo "=== healthz ==="
-          for i in 1 2 3; do curl -s @url:`http://127.0.0.1:8765/healthz` && echo " HEALTHZ OK" && break; echo "try $i..."; sleep 2; done || echo "healthz not yet ready"
-          echo "=== hook (auto, shared WAL) ==="
-          python -m ark_memory.hook --prompt "hook wiring test" --namespace world --limit 2 2>&1 | head -20 || /opt/ark-memory/.venv/bin/python -m ark_memory.hook --prompt "hook test" 2>&1 | head -20 || echo "hook failed"
+          "$APP_DIR/.venv/bin/python" -c "import fastapi, aiosqlite; print('import ok')"
+          "$APP_DIR/.venv/bin/python" -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
+          echo "=== install/restart systemd unit $SVC ==="
+          if [ -f "deploy/$SVC.service" ]; then
+            sudo -n cp "deploy/$SVC.service" /etc/systemd/system/ || echo "unit copy needs sudo (first-time dev setup: sudo cp deploy/$SVC.service /etc/systemd/system/ && sudo systemctl enable --now $SVC)"
+            sudo -n systemctl daemon-reload || true
+          fi
+          sudo -n systemctl enable --now "$SVC" || echo "enable needs sudo (see above)"
+          sudo -n systemctl restart "$SVC" || echo "restart needs sudo"
+          sudo -n systemctl is-active "$SVC"
+          echo "=== strict healthz on :$PORT ==="
+          for i in 1 2 3 4 5 6; do
+            if curl -sf "http://127.0.0.1:$PORT/healthz"; then echo " HEALTHZ OK ($SVC :$PORT)"; break; fi
+            echo "try $i..."; sleep 3
+            if [ "$i" = 6 ]; then echo "HEALTHZ FAILED ($SVC :$PORT)"; exit 1; fi
+          done
+          echo "=== hook ==="
+          ARK_MEMORY_URL="http://127.0.0.1:$PORT" .venv/bin/python -m ark_memory.hook --prompt "hook wiring test" --namespace world --limit 2 2>&1 | head -20 || echo "hook failed"
           echo "=== UI ==="
-          curl -s @url:`http://127.0.0.1:8765/ui` 2>&1 | head -20 || echo "ui not yet (dist missing?)"
-          ls -lh /opt/ark-memory/ui/dist/ 2>&1 | head -20 || echo "ui dist missing"
-          echo "=== pytest on /srv ==="
-          /srv/ark_memory/.venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true```,path:
+          curl -sf "http://127.0.0.1:$PORT/ui" 2>&1 | head -5 || echo "ui not yet (dist missing?)"
+          ls -lh "$APP_DIR/ui/dist/" 2>&1 | head -20 || echo "ui dist missing"
+          echo "=== pytest on $APP_DIR ==="
+          "$APP_DIR/.venv/bin/pytest" -q --override-ini="pythonpath=$APP_DIR" -k "not integration" 2>&1 | head -60

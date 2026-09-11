@@ -1,15 +1,66 @@
 # Code map: Arkivum
-_Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
 - AGENTS.md
-- CODEMAP.md (6 KB)
+- CODEMAP.md (7 KB)
 - LICENSE (11 KB)
+- PLANNING.md
 - README.md (11 KB)
 - SETUP_memory-server.md
 - ark-memory-test.db (92 KB)
 - ark-memory.db
+- ark-memory_0.db (104 KB)
+- ark-memory_1.db (104 KB)
+- ark-memory_10.db (104 KB)
+- ark-memory_11.db (104 KB)
+- ark-memory_12.db (104 KB)
+- ark-memory_13.db (104 KB)
+- ark-memory_14.db (104 KB)
+- ark-memory_15.db (104 KB)
+- ark-memory_16.db (104 KB)
+- ark-memory_17.db (104 KB)
+- ark-memory_18.db (104 KB)
+- ark-memory_19.db (104 KB)
+- ark-memory_2.db (104 KB)
+- ark-memory_20.db (104 KB)
+- ark-memory_21.db (104 KB)
+- ark-memory_22.db (104 KB)
+- ark-memory_23.db (104 KB)
+- ark-memory_24.db (104 KB)
+- ark-memory_25.db (104 KB)
+- ark-memory_26.db (104 KB)
+- ark-memory_27.db (104 KB)
+- ark-memory_28.db (104 KB)
+- ark-memory_29.db (104 KB)
+- ark-memory_3.db (104 KB)
+- ark-memory_30.db (104 KB)
+- ark-memory_31.db (104 KB)
+- ark-memory_32.db (104 KB)
+- ark-memory_33.db (104 KB)
+- ark-memory_34.db (104 KB)
+- ark-memory_35.db (104 KB)
+- ark-memory_36.db (104 KB)
+- ark-memory_37.db (104 KB)
+- ark-memory_38.db (104 KB)
+- ark-memory_39.db (104 KB)
+- ark-memory_4.db (104 KB)
+- ark-memory_40.db (104 KB)
+- ark-memory_41.db (104 KB)
+- ark-memory_42.db (104 KB)
+- ark-memory_43.db (104 KB)
+- ark-memory_44.db (104 KB)
+- ark-memory_45.db (104 KB)
+- ark-memory_46.db (104 KB)
+- ark-memory_47.db (104 KB)
+- ark-memory_48.db (104 KB)
+- ark-memory_49.db (104 KB)
+- ark-memory_5.db (104 KB)
+- ark-memory_6.db (104 KB)
+- ark-memory_7.db (104 KB)
+- ark-memory_8.db (104 KB)
+- ark-memory_9.db (104 KB)
 - ark_memory.db (84 KB)
 - backend_map.md
 - debug_db.py
@@ -21,13 +72,14 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - inspect_db.py
 - memory-widget-spec.md (10 KB)
 - memory_tiering_spec.md
-- migration_audit.log (5 KB)
+- migration_audit.log (12 KB)
 - planning_retro.md
 - pyproject.toml
 - quality_baseline.md
 - setup_test_data.py
 - sprint1_retro.md
 - status_tracker.md
+- test_mem.db
 - tier_transition_logic.md
 - ui_map.md
 - .agents/
@@ -48,7 +100,7 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - ark_memory/
   - __init__.py
   - admin_guide.md
-  - app.py (15 KB)
+  - app.py (16 KB)
   - core_seeds.json
   - db.py
   - heuristics_config.json
@@ -79,6 +131,7 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
   - concurrency_stress_test.py
   - conftest.py
   - e2e_migration_test.py (4 KB)
+  - regression_suite.py
   - shadow_mode_sim.py
   - test_contract.py
   - test_graph_unit.py (4 KB)
@@ -106,30 +159,30 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - def `main` :4
 
 ### `ark_memory\app.py`
-- def `sanitize_fts_query` :29
-- def `get_db_path` :48
-- def `get_db` :54
-- def `lifespan` :86
-- def `require_api_key` :96
-- def `healthz` :134
-- def `get_hook` :138
-- def `get_install_sh` :146
-- def `get_install_ps1` :159
-- def `get_install_py` :168
-- def `get_skill` :177
-- def `retain` :188
-- def `recall` :219
-- def `search_alias` :270
-- def `graph_ego` :274
-- def `reflect` :340
-- def `reflect_status` :349
-- def `reflect_list` :357
-- def `export_snapshot` :369
+- def `sanitize_fts_query` :30
+- def `get_db_path` :50
+- def `get_db` :56
+- def `lifespan` :104
+- def `require_api_key` :115
+- def `healthz` :153
+- def `get_hook` :157
+- def `get_install_sh` :165
+- def `get_install_ps1` :178
+- def `get_install_py` :187
+- def `get_skill` :196
+- def `retain` :207
+- def `recall` :238
+- def `search_alias` :289
+- def `graph_ego` :293
+- def `reflect` :359
+- def `reflect_status` :368
+- def `reflect_list` :376
+- def `export_snapshot` :388
 
 ### `ark_memory\db.py`
-- def `init_db` :62
-- def `new_id` :71
-- def `now_ts` :74
+- def `init_db` :74
+- def `new_id` :84
+- def `now_ts` :87
 
 ### `ark_memory\hook.py`
 - def `_base_url` :28
@@ -145,11 +198,9 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - def `main` :241
 
 ### `ark_memory\logic.py`
-- def `identify_content_type` :9
-- def `get_tier_transition` :25
-- def `migrate_memories` :45
-- def `promote_episodic_to_learned` :59
-- def `get_tier_metadata` :72
+- def `identify_content_type` :6
+- def `get_tier_transition` :13
+- def `get_tier_metadata` :20
 
 ### `ark_memory\mcp.py`
 - def `_sanitize_fts_query` :27
@@ -172,9 +223,9 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 ### `ark_memory\migration.py`
 - def `log_migration_action` :20
 - def `migrate_working_to_episodic` :34
-- def `migrate_episodic_to_learned_heuristic_a` :54
-- def `migrate_learned_to_core` :77
-- def `run_batch_migrations` :101
+- def `migrate_episodic_to_learned_heuristic_a` :56
+- def `migrate_learned_to_core` :79
+- def `run_batch_migrations` :103
 
 ### `ark_memory\schemas.py`
 - class `Tier` :5
@@ -187,19 +238,16 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - def `seed_database` :72
 
 ### `ark_memory\test_tiering.py`
-- def `test_identify_core_procedural` :4
-- def `test_identify_learned` :9
-- def `test_identify_default` :15
-- def `test_tier_transition_working_to_episodic` :19
-- def `test_tier_transition_episodic_to_learned` :23
-- def `test_tier_transition_stay` :29
+- def `test_identify_core_procedural` :5
+- def `test_tier_transition_working_to_episodic` :12
+- def `test_tier_transition_episodic_to_learned` :19
+- def `test_identify_content_type_logic` :25
 
 ### `ark_memory\tiering.py`
-- def `identify_content_type` :9
-- def `get_tier_transition` :25
-- def `migrate_memories` :45
-- def `promote_episodic_to_learned` :59
-- def `get_tier_metadata` :72
+- def `migrate_memories` :14
+- def `promote_episodic_to_learned` :28
+- def `get_tier_transition` :51
+- def `identify_content_type` :67
 
 ### `ark_memory\tests\test_tiering.py`
 - class `TestMemoryTierTransitions` :8
@@ -212,9 +260,8 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - def `load_jsonc` :49
 
 ### `tests\concurrency_stress_test.py`
-- def `agent_task` :12
-- def `run_stress_test` :47
-- def `test_run_stress_test` :57
+- def `agent_task` :13
+- def `main` :37
 
 ### `tests\conftest.py`
 - def `_cleanup_keepalive` :5
@@ -223,6 +270,11 @@ _Generated 2026-09-08 23:20, 75 files, ~405 KB. Symbols with line numbers; read 
 - def `simulate_interaction` :9
 - def `run_e2e_migration` :28
 - def `test_run_e2e_migration` :95
+
+### `tests\regression_suite.py`
+- def `setup_test_env` :20
+- def `seed_data` :26
+- def `run_regression` :50
 
 ### `tests\shadow_mode_sim.py`
 - def `simulate_interaction` :15

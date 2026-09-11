@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -44,6 +45,7 @@ def sanitize_fts_query(q: str) -> str:
 
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
 _keepalive = None  # type: ignore
+_keepalive_loop = None  # event loop that owns _keepalive; never reuse across loops
 
 def get_db_path() -> str:
     raw = os.getenv("ARK_DB")
@@ -53,17 +55,33 @@ def get_db_path() -> str:
 
 async def get_db():
     db_path = get_db_path()
-    global _keepalive
-    if db_path == _SHARED_MEM_URI and _keepalive is None:
-        _keepalive = await aiosqlite.connect(db_path, uri=True)
-        _keepalive.row_factory = aiosqlite.Row
-        for pragma in HDD_PRAGMAS:
+    global _keepalive, _keepalive_loop
+    if db_path == _SHARED_MEM_URI:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        # Never reuse a connection across event loops: pytest-asyncio gives
+        # each test a fresh loop, and aiosqlite posts back to the creating
+        # loop ("Event loop is closed" in worker threads). Drop stale keeper.
+        if _keepalive is not None and (running is None or _keepalive_loop is not running or running.is_closed()):
             try:
-                await _keepalive.execute(pragma)
+                await _keepalive.close()
             except Exception:
                 pass
-        await _keepalive.executescript(SCHEMA)
-        await _keepalive.commit()
+            _keepalive = None
+            _keepalive_loop = None
+        if _keepalive is None:
+            _keepalive = await aiosqlite.connect(db_path, uri=True)
+            _keepalive.row_factory = aiosqlite.Row
+            for pragma in HDD_PRAGMAS:
+                try:
+                    await _keepalive.execute(pragma)
+                except Exception:
+                    pass
+            await _keepalive.executescript(SCHEMA)
+            await _keepalive.commit()
+            _keepalive_loop = running
     
     # Use a connection pool or ensure we aren't creating too many concurrent connections 
     # to the same file which causes 'database is locked'.
@@ -85,13 +103,14 @@ async def get_db():
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore
     yield
-    global _keepalive
+    global _keepalive, _keepalive_loop
     if _keepalive is not None:
         try:
             await _keepalive.close()
         except Exception:
             pass
         _keepalive = None
+        _keepalive_loop = None
 
 def require_api_key(authorization: Optional[str] = Header(default=None), x_api_key: Optional[str] = Header(default=None)):
     expected = os.getenv("ARK_API_KEY")
@@ -191,10 +210,10 @@ async def retain(req: RetainRequest = Body(...), db: aiosqlite.Connection = Depe
     kind = req.kind
     content = req.content
     
-    # Calculate frequency (simplified for now, would ideally query DB)
-    frequency = 1 
-    
-    target_tier = identify_content_type(importance, kind, frequency)
+    # Tier is explicit on the request contract — honor it. Auto-tiering
+    # (identify_content_type) ignored req.tier, storing everything as
+    # working and breaking tier-filtered recall.
+    target_tier = req.tier.value
     
     mid = new_id()
     ts = now_ts()
