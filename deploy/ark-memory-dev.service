@@ -1,0 +1,27 @@
+[Unit]
+Description=Ark Memory Widget DEV - SQLite WAL + tmpfs scratch (development branch)
+After=network.target
+Wants=network.target
+
+[Service]
+User=service-user
+Group=service-user
+WorkingDirectory=/opt/ark-memory-dev
+Environment=ARK_DB=/opt/ark-memory-dev/memory.db
+Environment=ARK_SCRATCH=/opt/ark-memory-dev/scratch
+Environment=ARK_API_KEY=
+ExecStartPre=/bin/sh -c 'mkdir -p /opt/ark-memory-dev/scratch /var/backups/ark-memory && mountpoint -q /opt/ark-memory-dev/scratch || mount -o size=256M -t tmpfs tmpfs /opt/ark-memory-dev/scratch || true'
+ExecStart=/opt/ark-memory-dev/.venv/bin/python -m uvicorn ark_memory.app:app --host 0.0.0.0 --port 8766 --workers 1
+Restart=on-failure
+RestartSec=5
+MemoryMax=400M
+CPUQuota=25%
+IOWeight=10
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
