@@ -1,10 +1,10 @@
 # Code map: Arkivum
-_Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 17:41, 140 files, ~5635 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
 - AGENTS.md
-- CODEMAP.md (7 KB)
+- CODEMAP.md (9 KB)
 - LICENSE (11 KB)
 - PLANNING.md
 - README.md (11 KB)
@@ -72,7 +72,7 @@ _Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; rea
 - inspect_db.py
 - memory-widget-spec.md (10 KB)
 - memory_tiering_spec.md
-- migration_audit.log (12 KB)
+- migration_audit.log (13 KB)
 - planning_retro.md
 - pyproject.toml
 - quality_baseline.md
@@ -119,6 +119,7 @@ _Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; rea
   - logo.svg
 - deploy/
   - Caddyfile.example
+  - ark-memory-dev.service
   - ark-memory.service
   - cron-nightly.sh
 - scripts/
@@ -139,6 +140,18 @@ _Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; rea
   - test_recall_unit.py
   - test_reflect_queue.py
   - test_ui_contract.py
+  - sit/
+    - README.md
+    - __init__.py
+    - conftest.py
+    - purge_sit.py
+    - test_sit_graph.py
+    - test_sit_health_ui.py
+    - test_sit_hook.py
+    - test_sit_isolation.py
+    - test_sit_mcp.py
+    - test_sit_retain_recall.py
+    - test_sit_ttl.py
 - ui/
   - index.html
   - package.json
@@ -306,6 +319,55 @@ _Generated 2026-09-10 17:09, 128 files, ~5615 KB. Symbols with line numbers; rea
 
 ### `tests\test_ui_contract.py`
 - def `test_ui_views_map_to_api` :8
+
+### `tests\sit\conftest.py`
+- def `sit_ns` :24
+- def `make_token` :28
+- def `retain` :32
+- def `recall` :40
+- def `base_url` :47
+- def `run_id` :58
+- def `client` :63
+
+### `tests\sit\purge_sit.py`
+- def `main` :29
+
+### `tests\sit\test_sit_graph.py`
+- def `test_graph_ego_round_trip` :7
+- def `test_graph_ego_missing_center_404` :21
+
+### `tests\sit\test_sit_health_ui.py`
+- def `test_healthz_ok` :5
+- def `test_ui_serves_bundle` :11
+- def `test_ui_redirect_serves` :18
+- def `test_hook_single_file_served` :24
+- def `test_openapi_has_core_routes` :30
+
+### `tests\sit\test_sit_hook.py`
+- def `_hook_env` :16
+- def `_run_hook` :24
+- def `test_hook_prompt_recall` :31
+- def `test_hook_boot` :40
+
+### `tests\sit\test_sit_isolation.py`
+- def `test_namespace_isolation` :7
+- def `test_tier_isolation` :25
+
+### `tests\sit\test_sit_mcp.py`
+- class `StdioMCP` :22
+- def `__init__` :23
+- def `_send` :33
+- def `__enter__` :52
+- def `call` :60
+- def `__exit__` :66
+- def `test_mcp_stdio_remember_recall` :73
+- def `test_mcp_http_mount` :89
+
+### `tests\sit\test_sit_retain_recall.py`
+- def `test_retain_recall_round_trip` :7
+
+### `tests\sit\test_sit_ttl.py`
+- def `test_ttl_expiry` :12
 
 ### `ui\src\ark-memory-browser.js`
 - func `apiBase` :35

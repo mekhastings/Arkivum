@@ -4,186 +4,238 @@
 
 <p align="center">
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy%20memory-server" alt="deploy"/></a>
-  <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
-  <img src="https://img.shields.io/badge/tests-12%20passed%20%2B%202%20integration-success" alt="tests"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
+  <img src="https://img.shields.io/badge/FastAPI-0.110%2B-009688" alt="fastapi"/>
+  <img src="https://img.shields.io/badge/SQLite-WAL%20%7C%20FTS5%20BM25-orange" alt="sqlite"/>
+  <img src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-7B61FF" alt="mcp"/>
+  <img src="https://img.shields.io/badge/hook-stdlib%20only-lightgrey" alt="hook"/>
   <img src="https://img.shields.io/badge/mypy-strict-blue" alt="mypy"/>
   <img src="https://img.shields.io/badge/ruff-checked-8A2BE2" alt="ruff"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license"/>
-  <img src="https://img.shields.io/badge/WAL-FTS5%20BM25%20AND-orange" alt="fts"/>
-  <img src="https://img.shields.io/badge/memory-600M%20%7C%2035%25%20CPU-lightgrey" alt="guardrails"/>
 </p>
 
 <p align="center">
   <b>One WAL. Many agents. No extra stuff.</b><br/>
-  <sub>Lightweight 3-layer memory for coding, fiction, photo/video, Blender & planning — SQLite WAL on spinning HDD, <code>FTS5 BM25 AND</code> recall, BFS windowed graph, MCP + hook.</sub>
+  <sub>Shared memory for coding agents, fiction, photo/video, Blender & planning — one SQLite WAL on spinning HDD, targeted FTS5 recall, windowed knowledge graph, MCP + zero-dependency hook.</sub>
 </p>
 
 <p align="center">
-  <code>REST @ :8765/api/*</code> • <code>MCP @ :8765/mcp</code> • <code>hook @ :8765/hook.py</code> • <code>UI @ :8765/ui</code> • <code>hook stdlib only</code>
+  <code>REST @ :8765/api/*</code> •
+  <code>MCP @ :8765/mcp</code> •
+  <code>hook @ :8765/hook.py</code> •
+  <code>UI @ :8765/ui</code>
+</p>
+
+<p align="center">
+  <a href="#-what-is-arkivum">What it is</a> •
+  <a href="#-how-memories-work">How memories work</a> •
+  <a href="#-how-to-install-server">Install server</a> •
+  <a href="#-how-to-install-agent-side">Install agent-side</a> •
+  <a href="docs/architecture.md">Architecture</a> •
+  <a href="docs/api.md">API</a> •
+  <a href="docs/development.md">Development</a> •
+  <a href="docs/contributing.md">Contributing</a>
 </p>
 
 ---
 
-### The problem it fixes
+## 🧠 What is Arkivum?
 
-> You did work from a different agent (technically) yet you know nothing.
+Every agent starts each session knowing nothing. Arkivum fixes that with **one shared memory file** every agent reads and writes.
 
-`memory-server` is the single writer `systemd ark-memory.service` on `HDD 93GB free` `wlan0 wifi`. Every client (`MacBook Air`, `opencode`, `codex`, `claude`, `WSL`, `Windows`) does `GET /api/recall` via `http://127.0.0.1:8765` — never opens the file directly. One `memory.db` `WAL` `synchronous=NORMAL`, many readers.
+- **One writer, many readers.** A single FastAPI service (`systemd ark-memory.service`) owns `memory.db` in WAL mode. Agents never open the file — they talk HTTP/MCP. No lock fights, no split-brain copies.
+- **3 layers → 5 tiers.** `working` (TTL'd scratch) → `episodic` + `learned` (what happened, what worked) → `core` + `procedural` (identity, preferences, durable how-to). Namespaced per domain: `world · coding · fiction · visual-media · 3d · planning · music · art · project:<slug>`.
+- **Recall is targeted, not vibey.** Multi-token queries compile to FTS5 `AND` (`"sqlite" AND "wal"`), plus `namespace` + `tier` + TTL filters, ranked by BM25. Asking about "SQLite WAL" returns the 1 doc with both terms — not 3 docs with one.
+- **Graph is windowed, never dumped.** The entity graph is explored one BFS ego-window at a time (`?center=…&hops=2&limit=80` → 80–150 nodes). Click a node, it becomes the next center. 10k-node graphs never serialize.
+- **Replicates with one file.** The pre-prompt hook is stdlib-only `urllib`. Copy `hook.py` anywhere, set `ARK_MEMORY_URL`, done. No SDK, no per-agent plugin code.
+
+Built for a `memory-server` home server on spinning HDD (`HDD` + `wifi`), so every default — `WAL + NORMAL + MEMORY temp + 8MB cache`, `MemoryMax=600M`, nightly `ionice -c3` vacuum — is tuned for cheap disks.
+
+> **In one sentence:** Arkivum is the shared hippocampus for your agent fleet — every `recall` and `remember` hits the same WAL.
 
 ---
 
-### How it works
+## 🔄 How memories work
+
+Two flows. Both hit the same DB. Any number of agents can use both at once.
+
+### The 10-second version
 
 ```mermaid
-graph LR
-  A[MacBook Air<br/>opencode] -- MCP stdio<br/>python -m ark_memory.mcp --> C
-  B[WSL / Windows<br/>muse] -- REST<br/>POST /api/retain --> C
-  C[memory-server:8765<br/>FastAPI + aiosqlite<br/>WAL] --> D[(memory.db<br/>+ memories_fts<br/>+ entities/links)]
-  D --> E[tmpfs 512M scratch]
-  C --> F[/mcp<br/>Streamable HTTP]
-  C --> G[/ui<br/>force-graph 150KB]
-  C -.-> H[hook.py<br/>urllib only]
-  H -.-> A & B
+flowchart LR
+    subgraph Agents["Any agents, any machines"]
+        A["opencode<br/>(MacBook)"]
+        B["codex / claude<br/>(WSL · Windows)"]
+        C["local scripts<br/>(memory-server)"]
+    end
+    subgraph Server["memory-server :8765 — single writer"]
+        API["FastAPI + aiosqlite<br/>WAL · synchronous=NORMAL"]
+        DB[("memory.db<br/>memories + memories_fts<br/>entities + links")]
+    end
+    A <-->|MCP stdio / HTTP<br/>remember · recall| API
+    B <-->|REST<br/>/api/retain · /api/recall| API
+    C <-->|hook stdlib urllib<br/>--prompt / --boot| API
+    API <--> DB
 ```
 
-**3 layers → 5 tiers:**
+### ✍️ Write path — utterance → tier → WAL → graph
 
-| Layer | Tier | TTL | Namespace examples |
-|-------|------|-----|-------------------|
-| Working | `working` | `ttl_seconds` | `world`, `coding`, `planning` |
-| Episodic | `episodic`, `learned` | durable | `coding`, `fiction` |
-| Semantic | `core`, `procedural` | durable | `world`, `3d`, `visual-media` |
+```mermaid
+flowchart TD
+    U["Agent utterance / tool call<br/>remember(content, namespace)"] --> T{"Auto-classify tier<br/>tiering.py"}
+    T -->|identity, prefs, setup| CORE["core · durable"]
+    T -->|how-to, workflow| PROC["procedural · durable"]
+    T -->|fix, decision, lesson| LEARN["learned · durable"]
+    T -->|event, draft, plan| EPI["episodic · durable"]
+    T -->|scratch, TTL| WORK["working · ttl_seconds"]
+    CORE & PROC & LEARN & EPI & WORK --> WAL["INSERT memories<br/>+ FTS5 index row<br/>single WAL write"]
+    WAL --> ENT["@Entity extraction<br/>@FastAPI → entities + links"]
+    ENT --> OK["{id} returned<br/>recallable in ms"]
+```
 
-`namespace` = `world|coding|fiction|visual-media|3d|planning|music|art|project:slug`
+1. Agent calls `remember` (MCP) or `POST /api/retain`. Explicit `tier` is honored; omitted tier is auto-classified (`ark_memory/tiering.py`).
+2. One `INSERT` into `memories` + one FTS5 index row, in a single WAL transaction. Concurrent readers never block.
+3. `@Mentions` in content become `entities`/`links` rows (`@FastAPI uses @SQLite @WAL` → 3 entities, 2 edges). This is what the graph window traverses later.
+4. `working`-tier rows carry `ttl_seconds` and expire from recall automatically — scratch that cleans itself.
 
-**Recall is targeted:** `sanitize_fts_query` `ark_memory/app.py:19` does `"token1" AND "token2"` (not `OR`), plus `AND m.namespace = ?` + `AND m.tier = ?` + TTL expiry. Multi-token `SQLite WAL` returns **1** doc with both, not 3 with one. `rank` is FTS5 BM25.
+### 🔍 Read path — prompt → targeted recall → injected context
 
-**Graph is windowed:** `GET /api/graph/ego?center=coding:fastapi&hops=2&limit=80` runs `WITH RECURSIVE bfs (...)` `ark_memory/app.py:209` and returns only 80-150 nodes/edges. Click a node -> new center -> next window. Never serializes 1000+.
+```mermaid
+flowchart LR
+    P["User prompt<br/>how to deploy FastAPI?"] --> H["hook.py --prompt<br/>stdlib urllib · ~15ms"]
+    H -->|GET /api/recall?q=...| S["sanitize_fts_query<br/>\"deploy\" AND \"fastapi\""]
+    S --> F["Filters<br/>namespace · tier · TTL"]
+    F --> R["BM25 rank<br/>top K"]
+    R --> I["Printed context<br/>- [episodic] coding: ..."]
+    I --> LLM["Agent LLM<br/>answers with memory"]
+    LLM -.->|something worth keeping| W["remember / retain<br/>back into WAL"]
+```
 
-**HDD tuning for `memory-server` spinning disk:**
-`journal_mode=WAL; synchronous=NORMAL; temp_store=MEMORY; cache_size=-8192; journal_size_limit=32MB` `ark_memory/db.py:9` + `systemd MemoryMax=600M CPUQuota=35% IOWeight=10 Nice=10` `deploy/ark-memory.service:17` + `cron-nightly.sh` `ionice -c3` when `Runner.Listener` idle.
+1. **Boot** (once per session): `hook --boot --namespace world` pulls the latest N memories — identity, prefs, active project.
+2. **Pre-prompt** (every turn): `hook --prompt "<user text>"` fires a targeted `AND` recall scoped to namespace/tier and prints `Relevant memories:` lines the agent reads before answering.
+3. **On demand**: agent calls `recall` / `graph_ego` / `boot` MCP tools mid-reasoning (e.g. "what did we decide about FTS5?" → `recall`, "what connects to FastAPI?" → `graph_ego`).
+4. **Write-back**: anything durable the agent learns goes back through `remember` — the loop closes, and the *next* agent (or next session) recalls it.
+
+### 🕸️ Multi-agent shared memory — the point
+
+```mermaid
+sequenceDiagram
+    participant O as opencode (MacBook)
+    participant X as codex (WSL)
+    participant S as memory-server :8765
+    participant DB as memory.db (WAL)
+    O->>S: retain(coding, "FastAPI uses SQLite WAL")
+    S->>DB: INSERT + FTS index
+    Note over X: later, different machine, different agent
+    X->>S: recall(q="SQLite WAL", namespace=coding)
+    S->>DB: FTS5 "sqlite" AND "wal" + BM25
+    DB-->>S: 1 targeted hit
+    S-->>X: [learned] coding: FastAPI uses…
+    X->>S: retain(coding, "fix 203/EXEC …")
+    S->>DB: INSERT
+    O->>S: graph_ego(center=coding:fastapi)
+    S->>DB: BFS window, 80 nodes
+    DB-->>S: ego window
+    S-->>O: nodes + edges (click → new center)
+```
+
+Agent A writes on Monday from a MacBook. Agent B reads on Friday from WSL. Neither knows the other exists — they just share the WAL. That's the whole trick.
+
+### 🗂️ Tiers & namespaces
+
+| Layer    | Tier         | Durability | Holds                                                        |
+|----------|--------------|------------|--------------------------------------------------------------|
+| Working  | `working`    | TTL'd      | scratch, session notes, `ttl_seconds` expiry                 |
+| Episodic | `episodic`   | durable    | events, drafts, plans, fiction chapters                      |
+| Episodic | `learned`    | durable    | fixes (`203/EXEC`), decisions (`v1 FTS5 only`), lessons      |
+| Semantic | `core`       | durable    | identity, preferences, setups (`memory-server`), `world` facts   |
+| Semantic | `procedural` | durable    | durable how-to: workflows, rigs, `Blender 4.x`, deploy paths |
+
+Namespaces: `world · coding · fiction · visual-media · 3d · planning · music · art · project:<slug>`. Set `ARK_PROJECT=my-slug` and the hook/skill scopes to `project:my-slug` automatically.
+
+> Deep dive: [`docs/architecture.md`](docs/architecture.md) (components, schema, recall ranking, BFS windows, HDD tuning) · [`docs/api.md`](docs/api.md) (every endpoint + MCP tools with examples).
 
 ---
 
-### Flash demo
+## 🖥️ How to install (server)
 
-```bash
-# any machine on 192.168.x
-curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' \
-  -d '{"namespace":"world","tier":"core","content":"I prefer dark mode, 2-space, no emoji","kind":"preference"}'
+Pick **A** (same box — quickest) or **B** (dedicated memory box — recommended for fleets).
 
-curl "http://127.0.0.1:8765/api/recall?q=dark%20mode&namespace=world&limit=5" | jq
-# -> {"results":[{"tier":"core","namespace":"world","content":"I prefer...","score":-0.8}]}
-
-# graph
-curl -X POST http://127.0.0.1:8765/api/retain -d '{"namespace":"coding","content":"@FastAPI uses @SQLite @WAL"}'
-curl "http://127.0.0.1:8765/api/graph/ego?center=coding:fastapi&hops=2&limit=80" | jq .nodes
-```
-
-**Hook (auto, 15ms, stdlib only, no per-agent code):**
-
-```bash
-export ARK_MEMORY_URL=http://127.0.0.1:8765
-python -m ark_memory.hook --boot --namespace world --limit 10
-python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
-# Relevant memories:
-# - [episodic] coding: deploy FastAPI with SQLite WAL ...
-```
-
-**MCP (any agent):**
-
-```bash
-python -m ark_memory.mcp --stdio          # stdio, proxies to ARK_MEMORY_URL
-python -m ark_memory.mcp --http --port 8766  # http://localhost:8766/mcp
-# opencode: see .agents/skills/ark-memory/SKILL.md
-```
-
----
-
-### Migration
-
-To seed the database with sample data across multiple namespaces and tiers, run the following script:
-
-```bash
-python -m ark_memory.seed_data
-```
-
-This will populate `user_prefs`, `session_context`, and `global_facts` namespaces with memories in `working`, `episodic`, `learned`, `core`, and `procedural` tiers.
-
-#### A. Same box as agents (agents + memory on one machine, e.g. `memory-server` or `localhost`)
-
-Ideal for single dev box or CI.
+### A. Same box as agents — 2 minutes
 
 ```bash
 git clone https://github.com/mekhastings/Arkivum.git && cd Arkivum
 python -m venv .venv && . .venv/bin/activate
-pip install -e .  # fastapi uvicorn aiosqlite mcp httpx anyio
+pip install -e .
 
-# run
 ARK_DB=./memory.db ARK_API_KEY= uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
-# or systemd: sudo cp deploy/ark-memory.service /etc/systemd/system/ && sudo systemctl enable --now ark-memory.service
-curl http://127.0.0.1:8765/healthz  # {"status":"ok"}
-python -m ark_memory.hook --prompt "hello"  # uses 127.0.0.1 via ARK_MEMORY_URL default or ARK_DB direct
+curl http://127.0.0.1:8765/healthz   # {"status":"ok"}
 ```
 
-`agents` on same box set `ARK_MEMORY_URL=http://127.0.0.1:8765` or just `ARK_DB=./memory.db` (direct, no HTTP hop for tests).
+### B. Dedicated box (`memory-server`) + systemd — recommended
 
-#### B. Remote to agents (memory on `memory-server`, agents on MacBook/WSL/Windows) - recommended
-
-`memory-server` is the single writer, agents are many readers. All share same WAL.
-
-**On `memory-server` (one-time):**
+On `memory-server` (one-time):
 
 ```bash
 ssh service-user@memory-server
 sudo apt update && sudo apt install -y python3.12-venv rsync
 sudo mkdir -p /opt/ark-memory /var/backups/ark-memory && sudo chown -R service-user:service-user /opt/ark-memory /var/backups/ark-memory
-# allow CI to deploy without password (see SETUP_memory-server.md)
-sudo visudo  # add: service-user ALL=(ALL) NOPASSWD: /usr/bin/apt-get,/bin/systemctl,/usr/bin/systemctl,/usr/bin/rsync,/bin/cp,/usr/bin/apt,/bin/mkdir,/bin/mount
 
-# deploy is automatic via GitHub Actions self-hosted runner `node-runner` on push to main
-# or manual:
 git clone https://github.com/mekhastings/Arkivum.git /opt/ark-memory
 python3 -m venv /opt/ark-memory/.venv && /opt/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite mcp httpx
-sudo systemctl enable --now ark-memory.service
+sudo cp deploy/ark-memory.service /etc/systemd/system/ && sudo systemctl enable --now ark-memory.service
 curl http://127.0.0.1:8765/healthz
 ```
 
-**On any agent machine (MacBook Air, WSL, Windows, 30s) — one line, any OS, hook+MCP+skill:**
+Pushes to `main` auto-deploy prod `:8765` via the self-hosted runner; pushes to `development` deploy the dev instance `:8766`. Full deploy + SSH + sudoers notes: [`SETUP_memory-server.md`](SETUP_memory-server.md).
+
+Seed with sample data (either option):
 
 ```bash
-# cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed, wires hook+MCP+skill same as dev-workstation)
-python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
-# fallback if memory-server not yet deployed:
-python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
-
-# OS-specific shorthands (same installer):
-curl -fsSL http://127.0.0.1:8765/install.sh | bash   # Linux/Mac/WSL
-irm http://127.0.0.1:8765/install.ps1 | iex          # Windows PowerShell
-
-# pip only (hook+MCP, no skill/opencode patch):
-pip install git+https://github.com/mekhastings/Arkivum.git
-export ARK_MEMORY_URL=http://127.0.0.1:8765
-# optional: export ARK_PROJECT=my-slug  # -> project:my-slug namespace
-
-# verify - all share same memory-server DB
-python -m ark_memory.hook --prompt "SQLite WAL" --namespace coding --limit 3
-curl http://127.0.0.1:8765/healthz
-curl http://127.0.0.1:8765/skill.md  # SKILL.md
-curl http://127.0.0.1:8765/hook.py -o hook.py  # single file copy
+python -m ark_memory.seed_data
 ```
 
-**For `opencode` (any machine on `192.168.x`):**
+---
 
-Already on `dev-workstation` `$env:USERPROFILE\.config\opencode\opencode.jsonc:4`:
+## 🤖 How to install (agent-side)
+
+Any OS, ~30 seconds. Only needs Python 3.11+.
+
+### One-liner (hook + MCP + skill)
+
+```bash
+# when the server is up (recommended — always matches server version):
+python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
+
+# fallback (server not up yet):
+python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
+```
+
+OS shorthands (same installer):
+
+```bash
+curl -fsSL http://127.0.0.1:8765/install.sh | bash   # Linux / Mac / WSL
+irm http://127.0.0.1:8765/install.ps1 | iex          # Windows PowerShell
+```
+
+Pip-only (hook + MCP, no skill patch):
+
+```bash
+pip install git+https://github.com/mekhastings/Arkivum.git
+export ARK_MEMORY_URL=http://127.0.0.1:8765
+# optional: export ARK_PROJECT=my-slug   # -> project:my-slug namespace
+```
+
+### Wire into your agent
+
+**opencode** (`opencode.jsonc`):
+
 ```json
 "mcp": {
   "ark-memory-local": {
     "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"},
+    "command": ["python", "-m", "ark_memory.mcp"],
+    "environment": { "ARK_MEMORY_URL": "http://127.0.0.1:8765" },
     "enabled": true
   },
   "ark-memory-remote": {
@@ -193,79 +245,60 @@ Already on `dev-workstation` `$env:USERPROFILE\.config\opencode\opencode.jsonc:4
   }
 }
 ```
-`opencode mcp list` -> `ark-memory-local ✓ connected` (stdio) + `ark-memory-remote` (http). Then prompt `use ark-memory-local to recall q="..."` or let hook inject.
 
-Same hook works for `codex`/`claude` - just `python -m ark_memory.hook --prompt "$USER_PROMPT"` in pre-prompt.
-
----
-
-### Replicable hook (the point)
-
-`ark_memory/hook.py:1` is **stdlib only** (`urllib`). Copy one file to any client, set `ARK_MEMORY_URL`, call before LLM:
+**codex / claude / anything with a pre-prompt hook** — same stdlib hook, no plugin:
 
 ```bash
-python -m ark_memory.hook --prompt "user question"
-# prints Relevant memories: - [tier] namespace: content
+export ARK_MEMORY_URL=http://127.0.0.1:8765
+python -m ark_memory.hook --boot --namespace world --limit 10
+python -m ark_memory.hook --prompt "$USER_PROMPT"
 ```
 
-No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memory/SKILL.md:1` is installable on any framework via `python /install.py` (cross-platform) or `pip` or `curl /install.sh`.
-
----
-
-### API
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id}` |
-| `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
-| `GET` | `/api/search` | alias of `recall` |
-| `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |
-| `POST` | `/api/reflect?namespace=&goal=` | queue `pending` (02:00 `ionice -c3` worker) |
-| `GET` | `/api/reflect` `/api/reflect/{id}` | list/status |
-| `GET` | `/export?namespace=&format=json|md` | snapshot |
-| `POST` | `/mcp` | MCP Streamable HTTP (tools) |
-| `GET` | `/hook.py` `/skill.md` `/install.py` `/install.sh` `/install.ps1` | replicable files (`install.py` is cross-platform hook+MCP+skill) |
-| `GET` | `/healthz` `/ui` | health + `force-graph` UI |
-
-MCP tools mirror REST: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` `ark_memory/mcp.py:13`.
-
----
-
-### Testing & transparency
+### Verify — all agents share the same DB
 
 ```bash
-pip install -e ".[dev]"
-pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing
-# 12 passed, 2 integration, <10s unit, 70% unit / 20% integration / 10% contract
-pytest -m integration  # real WAL file on tmpfs
-
-ruff check ark_memory
-mypy --strict ark_memory
+python -m ark_memory.hook --prompt "SQLite WAL" --namespace coding --limit 3
+curl http://127.0.0.1:8765/healthz
+curl http://127.0.0.1:8765/skill.md   # SKILL.md
+curl http://127.0.0.1:8765/hook.py -o hook.py   # single-file copy
 ```
 
-`pyproject.toml:16` `ruff` `mypy --strict` + `pytest --cov --cov-fail-under=80` in CI `ci.yml:16`. Badges above are live from `actions/workflows/ci.yml`.
+Flash demo (any machine on the LAN):
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' \
+  -d '{"namespace":"world","tier":"core","content":"I prefer dark mode, 2-space, no emoji","kind":"preference"}'
+
+curl "http://127.0.0.1:8765/api/recall?q=dark%20mode&namespace=world&limit=5" | jq
+
+curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' \
+  -d '{"namespace":"coding","content":"@FastAPI uses @SQLite @WAL"}'
+curl "http://127.0.0.1:8765/api/graph/ego?center=coding:fastapi&hops=2&limit=80" | jq .nodes
+```
 
 ---
 
-### Auto-remember categories
+## 📚 Docs
 
-LLM auto-calls `remember` when it sees (no asking):
-
-- **world** `core` `procedural`: identity, preferences, setups (`memory-server`), workflows
-- **coding** `learned`: fixes `203/EXEC`, decisions `v1 FTS5 only`
-- **fiction** `episodic`: character/world/plot/style/draft
-- **visual-media** `learned`: prompt/preset/workflow (`Comfy`, `Resolve`)
-- **3d/blender** `procedural`: model/rig/material/workflow `Blender 4.x`
-- **planning** `episodic`: plan/decision/reflection
-
-See `.agents/skills/ark-memory/SKILL.md:80` for full taxonomy.
+| Page | What's inside |
+|------|---------------|
+| [`docs/architecture.md`](docs/architecture.md) | components, request lifecycle, SQLite schema, FTS5 `AND` recall, BFS graph windows, tiering, HDD tuning, topology |
+| [`docs/api.md`](docs/api.md) | every REST endpoint + MCP tool, params, examples |
+| [`docs/development.md`](docs/development.md) | local setup, env vars, project layout, testing, lint, typecheck, debugging |
+| [`docs/contributing.md`](docs/contributing.md) | branch flow, PR checklist, code style, issue reports |
+| [`AGENTS.md`](AGENTS.md) | agent wiring cheat-sheet (hook, MCP, namespaces) |
+| [`SETUP_memory-server.md`](SETUP_memory-server.md) | home-server deploy, SSH, sudoers, runner |
 
 ---
 
-### License
+## 🔧 Stack at a glance
 
-MIT `LICENSE:1` - build for `memory-server` `memory-server` `Ubuntu 24.04.4` `4 CPUs 7.6GiB` `HDD` `wlan0`.
+`Python 3.11+ · FastAPI · uvicorn · aiosqlite · SQLite WAL + FTS5 (porter) · pydantic v2 · MCP (stdio + Streamable HTTP) · hook (stdlib urllib only) · force-graph UI · systemd · GitHub Actions (self-hosted runner) · pytest + ruff + mypy --strict`
+
+---
+
+## 📄 License
+
+MIT — see [`LICENSE`](LICENSE).
 
 > One file to replicate, one WAL to share, one hook to remember.
-CI Trigger Test
-CI Trigger Test - Tue, Sep  8, 2026 11:41:30 AM
