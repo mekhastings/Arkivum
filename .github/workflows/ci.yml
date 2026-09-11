@@ -71,7 +71,7 @@ jobs:
           echo "using PY=$PY $($PY --version)"
           $PY -m venv --copies "$APP_DIR/.venv" || $PY -m venv "$APP_DIR/.venv"
           ls -l "$APP_DIR/.venv/bin/python"* 2>&1 | head -5
-          "$APP_DIR/.venv/bin/pip" install fastapi "uvicorn[standard]" aiosqlite pydantic httpx mcp
+          "$APP_DIR/.venv/bin/pip" install fastapi "uvicorn[standard]" aiosqlite pydantic httpx mcp pytest
           echo "=== test venv ==="
           "$APP_DIR/.venv/bin/python" -c "import fastapi, aiosqlite; print('import ok')"
           "$APP_DIR/.venv/bin/python" -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
@@ -96,3 +96,9 @@ jobs:
           ls -lh "$APP_DIR/ui/dist/" 2>&1 | head -20 || echo "ui dist missing"
           echo "=== pytest on $APP_DIR ==="
           "$APP_DIR/.venv/bin/pytest" -q --override-ini="pythonpath=$APP_DIR" -k "not integration" 2>&1 | head -60
+          echo "=== SIT over-the-wire on :$PORT ==="
+          if [ "$PORT" = "8766" ]; then
+            ARK_SIT_URL="http://127.0.0.1:$PORT" "$APP_DIR/.venv/bin/pytest" -q --override-ini="pythonpath=$APP_DIR" "$APP_DIR/tests/sit" -o console_output_style=classic 2>&1 | tail -20
+          else
+            echo "skip SIT on prod (dev :8766 only)"
+          fi
