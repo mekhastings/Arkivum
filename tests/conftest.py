@@ -16,5 +16,6 @@ async def _cleanup_keepalive():
             except Exception:
                 pass
             appmod._keepalive = None
+            appmod._keepalive_loop = None
     except Exception:
         pass
