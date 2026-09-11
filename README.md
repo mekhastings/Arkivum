@@ -49,7 +49,7 @@ Every agent starts each session knowing nothing. Arkivum fixes that with **one s
 - **Graph is windowed, never dumped.** The entity graph is explored one BFS ego-window at a time (`?center=…&hops=2&limit=80` → 80–150 nodes). Click a node, it becomes the next center. 10k-node graphs never serialize.
 - **Replicates with one file.** The pre-prompt hook is stdlib-only `urllib`. Copy `hook.py` anywhere, set `ARK_MEMORY_URL`, done. No SDK, no per-agent plugin code.
 
-Built for a `memory-server` home server on spinning HDD (`HDD` + `wifi`), so every default — `WAL + NORMAL + MEMORY temp + 8MB cache`, `MemoryMax=600M`, nightly `ionice -c3` vacuum — is tuned for cheap disks.
+Built for a small spare PC like a 2014 Mac mini home server on spinning HDD (`HDD` + `wifi`), so every default — `WAL + NORMAL + MEMORY temp + 8MB cache`, `MemoryMax=600M`, nightly `ionice -c3` vacuum — is tuned for cheap disks.
 
 > **In one sentence:** Arkivum is the shared hippocampus for your agent fleet — every `recall` and `remember` hits the same WAL.
 
@@ -103,7 +103,7 @@ flowchart TD
 ```mermaid
 flowchart LR
     P["User prompt<br/>how to deploy FastAPI?"] --> H["hook.py --prompt<br/>stdlib urllib · ~15ms"]
-    H -->|GET /api/recall?q=...| S["sanitize_fts_query<br/>\"deploy\" AND \"fastapi\""]
+    H -->|GET /api/recall| S["sanitize_fts_query<br/>deploy AND fastapi"]
     S --> F["Filters<br/>namespace · tier · TTL"]
     F --> R["BM25 rank<br/>top K"]
     R --> I["Printed context<br/>- [episodic] coding: ..."]

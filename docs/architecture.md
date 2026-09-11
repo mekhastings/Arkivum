@@ -9,7 +9,7 @@ flowchart TB
     subgraph LAN["192.168.x"]
         MB["MacBook Air<br/>opencode + hook"]
         W["WSL / Windows<br/>codex · claude · hook"]
-        HP["memory-server (memory-server · Ubuntu 24.04)<br/>ark-memory.service :8765 (prod)<br/>ark-memory-dev.service :8766 (dev)"]
+        HP["memory-server (small spare PC, e.g. 2014 Mac mini - Ubuntu 24.04)<br/>ark-memory.service :8765 (prod)<br/>ark-memory-dev.service :8766 (dev)"]
     end
     MB <-->|REST :8765 · MCP| HP
     W <-->|REST :8765 · MCP| HP

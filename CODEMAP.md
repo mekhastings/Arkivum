@@ -1,5 +1,5 @@
 # Code map: Arkivum
-_Generated 2026-09-10 17:41, 140 files, ~5635 KB. Symbols with line numbers; read full files only to edit._
+_Generated 2026-09-10 20:50, 144 files, ~5649 KB. Symbols with line numbers; read full files only to edit._
 
 ## Tree
 - .gitignore
@@ -7,7 +7,7 @@ _Generated 2026-09-10 17:41, 140 files, ~5635 KB. Symbols with line numbers; rea
 - CODEMAP.md (9 KB)
 - LICENSE (11 KB)
 - PLANNING.md
-- README.md (11 KB)
+- README.md (13 KB)
 - SETUP_memory-server.md
 - ark-memory-test.db (92 KB)
 - ark-memory.db
@@ -122,6 +122,11 @@ _Generated 2026-09-10 17:41, 140 files, ~5635 KB. Symbols with line numbers; rea
   - ark-memory-dev.service
   - ark-memory.service
   - cron-nightly.sh
+- docs/
+  - api.md
+  - architecture.md (5 KB)
+  - contributing.md
+  - development.md
 - scripts/
   - install-hook.sh
   - install-skill.ps1
