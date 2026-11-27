@@ -35,10 +35,10 @@ CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN
   INSERT INTO memories_fts(rowid, content, namespace, tier) VALUES (new.rowid, new.content, new.namespace, new.tier);
 END;
 CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
-  INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+  DELETE FROM memories_fts WHERE rowid=old.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
-  INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', old.rowid, old.content);
+  DELETE FROM memories_fts WHERE rowid=old.rowid;
   INSERT INTO memories_fts(rowid, content, namespace, tier) VALUES (new.rowid, new.content, new.namespace, new.tier);
 END;
 CREATE TABLE IF NOT EXISTS memory_vec (id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, embedding BLOB);
