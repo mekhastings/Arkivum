@@ -1,3 +1,5 @@
+import { Chart, registerables } from 'chart.js';
+if (!Chart._registered) { Chart.register(...registerables); Chart._registered = true; }
 /**
  * <ark-memory-browser> Web Component + standalone app
  * Props: namespace, project, view=list|graph, hops=2, limit=80, center, api-url
@@ -157,3 +159,42 @@ if (document.readyState !== 'loading' && document.getElementById('app')) {
     app.innerHTML = '<ark-memory-browser view="list"></ark-memory-browser>';
   }
 }
+
+
+export class StatsDashboard extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: 'open' }); }
+
+    connectedCallback() {
+        this.shadowRoot.innerHTML = `
+            <style>
+                .stats-container { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem; padding: 1rem; }
+                @media (max-width: 768px) { .stats-container { grid-template-columns: 1fr; } }
+                canvas { max-width: 100%; height: auto !important; }
+            </style>
+            <div class="stats-container">
+                <canvas id="tierChart"></canvas>
+                <canvas id="timelineChart"></canvas>
+            </div>
+        `;
+
+        const apiKey = this.getAttribute('api-key') || localStorage.getItem('ark_api_key');
+        fetch('/api/stats', { headers: apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {} })
+            .then(r => r.json())
+            .then(data => {
+                new Chart(document.getElementById('tierChart'), {
+                    type: 'bar',
+                    data: { labels: data.tier_counts.map(t=>t.ns), datasets: [{ label: 'Memories', data: data.tier_counts.map(t=>t.count) }] }
+                });
+            }).catch(e => console.error('Stats fetch failed:', e));
+
+        fetch('/api/stats/timeline', { headers: apiKey ? { 'Authorization': `Bearer ${apiKey}` } : {} })
+            .then(r => r.json())
+            .then(data => {
+                new Chart(document.getElementById('timelineChart'), {
+                    type: 'line',
+                    data: { labels: data.timeline.map(d=>d.day), datasets: [{ label: 'Daily Count', data: data.timeline.map(d=>d.count) }] }
+                });
+            }).catch(e => console.error('Timeline fetch failed:', e));
+    }
+}
+customElements.define('stats-dashboard', StatsDashboard);
