@@ -96,6 +96,9 @@ sqlite3 /srv/ark-memory/memory.db "PRAGMA fts5_optimize(memories_fts);" || true
 ---
 
 [EXECUTED] Phase 0: All cleanup tasks complete.
+[EXECUTED] Phase 1a: /api/stats endpoint + tests + docs complete.
+[EXECUTED] Phase 1b: Schema migration + reflect worker + updated endpoints complete.
+[EXECUTED] Phase 1c: Timeline endpoint + Chart.js dashboard complete.
 
 ---
 
