@@ -220,6 +220,7 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
 | `GET` | `/api/search` | alias of `recall` |
 | `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |
+| `GET` | `/api/stats` | tier+namespace counts + agent usage |
 | `POST` | `/api/reflect?namespace=&goal=` | queue `pending` (02:00 `ionice -c3` worker) |
 | `GET` | `/api/reflect` `/api/reflect/{id}` | list/status |
 | `GET` | `/export?namespace=&format=json|md` | snapshot |
@@ -228,6 +229,47 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 | `GET` | `/healthz` `/ui` | health + `force-graph` UI |
 
 MCP tools mirror REST: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` `ark_memory/mcp.py:13`.
+
+### /api/stats Endpoint
+
+#### `/api/stats` (GET)
+
+Returns real-time memory usage statistics broken down by tier, namespace, and agent.
+
+- **Auth**: Required (`Authorization: Bearer <key>` or `X-API-Key: <key>`)
+- **Response**: Flat JSON object with two keys:
+  - `tier_counts`: list of `{ "tier": str, "ns": str, "count": int }`
+  - `agent_usage`: list of `{ "a": str, "count": int }`
+
+**Example request:**
+```bash
+curl http://localhost/api/stats -H "Authorization: Bearer mysecret"
+```
+
+**Example response (200):**
+```json
+{
+  "tier_counts": [
+    { "tier": "working",   "ns": "coding",  "count": 142 },
+    { "tier": "episodic",  "ns": "world",   "count": 87  },
+    { "tier": "learned",   "ns": "coding",  "count": 34  }
+  ],
+  "agent_usage": [
+    { "a": "opencode", "count": 198 },
+    { "a": "codex",    "count": 65  },
+    { "a": "Unknown",  "count": 0   }
+  ]
+}
+```
+
+**Example response when empty (200):**
+```json
+{ "tier_counts": [], "agent_usage": [] }
+```
+
+**Error responses:**
+- `401` — Missing or invalid API key
+- `500` — Internal error (returns same structure with empty lists)
 
 ---
 
