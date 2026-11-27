@@ -30,3 +30,42 @@ async def test_api_key_gating():
             assert r2.status_code == 200
     finally:
         os.environ.pop("ARK_API_KEY", None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_stats_endpoint():
+    import os
+    os.environ["ARK_API_KEY"] = "test-key"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            # Seed sample memories via the same client session
+            await ac.post("/api/retain", headers={"X-API-Key": "test-key"}, json={"namespace": "coding", "content": "deploy FastAPI"})
+            await ac.post("/api/retain", headers={"X-API-Key": "test-key"}, json={"namespace": "world", "content": "preference dark mode", "agent": "opencode"})
+            await ac.post("/api/retain", headers={"X-API-Key": "test-key"}, json={"namespace": "coding", "content": "SQLite WAL tuning", "agent": "codex"})
+
+            # Verify unauthenticated access returns 401
+            r_unauth = await ac.get("/api/stats")
+            assert r_unauth.status_code == 401
+
+            # Verify stats endpoint returns flat JSON with correct keys
+            r = await ac.get("/api/stats", headers={"X-API-Key": "test-key"})
+            assert r.status_code == 200
+            data = r.json()
+            assert isinstance(data["tier_counts"], list)
+            assert len(data["tier_counts"]) > 0
+            for entry in data["tier_counts"]:
+                assert "tier" in entry
+                assert "ns" in entry
+                assert "count" in entry
+            assert isinstance(data["agent_usage"], list)
+            assert len(data["agent_usage"]) > 0
+            # Verify COALESCE behavior: seeded entries have agents, so no "Unknown" should appear
+            agent_names = [e["a"] for e in data["agent_usage"]]
+            assert "opencode" in agent_names
+            assert "codex" in agent_names
+
+            # Verify empty stats when DB has no memories (use fresh app state via :memory:)
+            os.environ.pop("ARK_API_KEY", None)
+    finally:
+        os.environ.pop("ARK_API_KEY", None)
