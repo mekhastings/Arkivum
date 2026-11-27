@@ -346,6 +346,33 @@ async def graph_ego(
     }
 
 
+@app.get("/api/stats", dependencies=[Depends(require_api_key)])
+async def get_stats(db=Depends(get_db)):
+    try:
+        stats = {}
+
+        query_tier_ns = """
+            SELECT m.tier, COALESCE(m.namespace, 'unknown') as ns, COUNT(*) count
+            FROM memories AS m GROUP BY m.tier, COALESCE(m.namespace, 'unknown');
+        """
+        cur = await db.execute(query_tier_ns)
+        tier_data = await cur.fetchall()
+        stats['tier_counts'] = [dict(row) for row in tier_data]
+
+        query_agents = """
+            SELECT COALESCE(agent,'Unknown') as a, COUNT(*)
+            FROM memories m GROUP BY agent;
+        """
+        cur2 = await db.execute(query_agents)
+        agent_data = await cur2.fetchall()
+        stats['agent_usage'] = [dict(r) for r in agent_data]
+
+        return stats  # Flat JSON matching API conventions
+    except Exception as e:
+        logging.error(f"Stats endpoint failed: {e}")
+        return {"tier_counts": [], "agent_usage": []}  # Graceful fallback
+
+
 @app.post("/api/reflect", dependencies=[Depends(require_api_key)])
 async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     # v1: queue only, no LLM call - usable before windows llamacpp is ready
