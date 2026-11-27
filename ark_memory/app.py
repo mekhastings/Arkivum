@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
 from .models import RetainRequest, Tier
+from .schema_migration import apply_schema_migration
 from ark_memory.tiering import identify_content_type, get_tier_transition
 
 # --- sanitization for FTS5 ---
@@ -80,6 +81,8 @@ async def get_db():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore
+    db_path = get_db_path()
+    await asyncio.to_thread(apply_schema_migration, db_path)
     yield
     global _keepalive
     if _keepalive is not None:
@@ -380,20 +383,37 @@ async def reflect(namespace: str = Query(default="world"), goal: Optional[str] =
     ts = now_ts()
     await db.execute("INSERT INTO reflect_queue(id, namespace, goal, status, created_at, updated_at) VALUES (?,?,?,?,?,?)", (rid, namespace, goal, "pending", ts, ts))
     await db.commit()
-    return {"id": rid, "status": "pending", "namespace": namespace, "queued_at": ts, "note": "reflect queued - worker will call LLM when ARK_LLM_BASE_URL healthy and runner idle (ionice -c3)"}
+    return {"id": rid, "status": "pending", "namespace": namespace, "queued_at": ts, "note": "Waiting for processing"}
 
 
 @app.get("/api/reflect/{rid}", dependencies=[Depends(require_api_key)])
 async def reflect_status(rid: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
-    cur = await db.execute("SELECT * FROM reflect_queue WHERE id = ?", (rid,))
+    cur = await db.execute("SELECT * FROM reflect_queue WHERE id=?", (rid,))
     row = await cur.fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="reflect job not found")
-    return dict(row)
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    d = dict(row)
+    status = d['status']
+
+    # Add status-specific fields while preserving all original columns (backward compatible).
+    if status == 'pending':
+        d['note'] = "Waiting for processing"
+    elif status == 'processing':
+        d['started_at'] = d['updated_at']
+    elif status == 'done':
+        result_preview = d['result'][:200] if d.get('result') else None
+        d['result_preview'] = result_preview
+        d['completed_at'] = d['updated_at']
+    elif status == 'failed':
+        d.setdefault('attempts', 0)
+        d['last_attempt_at'] = d['updated_at']
+
+    return d
 
 
 @app.get("/api/reflect", dependencies=[Depends(require_api_key)])
-async def reflect_list(namespace: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+async def reflect_list(namespace: Optional[str] = None, db=Depends(get_db)):  # type: ignore
     sql = "SELECT * FROM reflect_queue"
     params: list = []
     if namespace:
@@ -402,7 +422,19 @@ async def reflect_list(namespace: Optional[str] = None, db: aiosqlite.Connection
     sql += " ORDER BY created_at DESC LIMIT 20"
     cur = await db.execute(sql, params)
     rows = await cur.fetchall()
-    return {"jobs": [dict(r) for r in rows]}
+
+    enriched = []
+    for r in rows:
+        d = dict(r)
+        status = d['status']
+        if status == 'done' and d.get('result'):
+            d['result_preview'] = d['result'][:200]
+            del d['result']  # Avoid sending full result in list view
+        elif status == 'failed':
+            d.setdefault('attempts', 0)
+        enriched.append(d)
+
+    return {"jobs": enriched}
 
 
 @app.get("/export")
