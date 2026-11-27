@@ -17,11 +17,11 @@ class TestMemoryTierTransitions(unittest.IsolatedAsyncioTestCase):
 
     async def test_migration_working_to_episodic(self):
         """Verify batch migration from working to episodic."""
-        # Setup: Insert 3 'working' memories
+        # Setup: Insert 3 'working' memories (all non-default columns)
         for _ in range(3):
             await self.db.execute(
-                "INSERT INTO memories (id, tier, namespace, kind, content, importance, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (new_id(), 'working', 'test', 'fact', 'content', 0.5, 123456789, 123456789)
+                "INSERT INTO memories (id, tier, namespace, agent, kind, content, metadata_json, importance, frequency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (new_id(), 'working', 'test', None, 'fact', 'content', None, 0.5, 1, 123456789, 123456789)
             )
         await self.db.commit()
 
@@ -43,8 +43,8 @@ class TestMemoryTierTransitions(unittest.IsolatedAsyncioTestCase):
         ]
         for mid, tier, imp, freq in memories:
             await self.db.execute(
-                "INSERT INTO memories (id, tier, namespace, kind, content, importance, frequency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (mid, tier, 'test', 'fact', 'content', imp, freq, 123456789, 123456789)
+                "INSERT INTO memories (id, tier, namespace, agent, kind, content, metadata_json, importance, frequency, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (mid, tier, 'test', None, 'fact', 'content', None, imp, freq, 123456789, 123456789)
             )
         await self.db.commit()
 
