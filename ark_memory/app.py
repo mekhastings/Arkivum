@@ -376,6 +376,15 @@ async def get_stats(db=Depends(get_db)):
         return {"tier_counts": [], "agent_usage": []}  # Graceful fallback
 
 
+@app.get("/api/stats/timeline", dependencies=[Depends(require_api_key)])
+async def get_timeline(db=Depends(get_db)):
+    cur = await db.execute("""
+        SELECT strftime('%Y-%m-%d', datetime(created_at, 'unixepoch')) as day, COUNT(*)
+        FROM memories GROUP BY day ORDER BY day DESC LIMIT 30;
+    """)
+    return {"timeline": [dict(row) for row in await cur.fetchall()]}
+
+
 @app.post("/api/reflect", dependencies=[Depends(require_api_key)])
 async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     # v1: queue only, no LLM call - usable before windows llamacpp is ready

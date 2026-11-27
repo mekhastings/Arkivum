@@ -7,7 +7,12 @@
 <style>html,body{margin:0;background:#0f0f0f;color:#e6e6e6} #app{max-width:1100px;margin:0 auto}</style>
 </head>
 <body>
-<div id="app"></div>
+<div id="app">
+<button onclick="document.getElementById('stats-panel').style.display=document.getElementById('stats-panel').style.display==='none'?'block':'none'">Stats</button>
+<div id="stats-panel" style="display:none;">
+    <stats-dashboard api-key=""></stats-dashboard>
+</div>
+</div>
 <script type="module" src="/src/ark-memory-browser.js"></script>
 </body>
 </html>
