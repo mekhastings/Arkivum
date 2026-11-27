@@ -4,9 +4,11 @@ import json
 import os
 import re
 from pathlib import Path
+import logging
 
 from typing import Optional
 
+import asyncio
 import aiosqlite
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -14,6 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
+from .models import RetainRequest, Tier
 from ark_memory.tiering import identify_content_type, get_tier_transition
 
 # --- sanitization for FTS5 ---
@@ -190,13 +193,13 @@ async def get_skill():
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
 async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     # Logic to determine tier based on content and importance
-    importance = req.data.get("importance", 0.5)
-    kind = req.data.get("kind", "episodic")
-    content = req.data.get("content", "")
-    
+    importance = req.importance
+    kind = req.kind
+    content = req.content
+
     # Calculate frequency (simplified for now, would ideally query DB)
-    frequency = 1 
-    
+    frequency = 1
+
     target_tier = identify_content_type(importance, kind, frequency)
     
     mid = new_id()

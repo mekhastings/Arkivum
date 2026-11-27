@@ -4,7 +4,7 @@ import random
 from datetime import datetime
 import aiosqlite
 from ark_memory.db import init_db, new_id, now_ts
-from ark_memory.logic import promote_episodic_to_learned
+from ark_memory.tiering import promote_episodic_to_learned
 
 async def simulate_interaction(db: aiosqlite.Connection):
     namespaces = ["coding", "world", "fiction", "planning"]
