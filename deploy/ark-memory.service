@@ -9,7 +9,13 @@ Group=khasti
 WorkingDirectory=/srv/ark-memory
 Environment=ARK_DB=/srv/ark-memory/memory.db
 Environment=ARK_SCRATCH=/srv/ark-memory/scratch
-Environment=ARK_API_KEY=
+# API key lives OUTSIDE the git-tracked repo (public on GitHub). Provision
+# /etc/ark-memory/ark-memory.env (root:root, mode 0640) containing:
+#   ARK_API_KEY=<shared secret>
+# The '-' prefix keeps the unit starting while the file is absent (server
+# stays open, backward compatible). Plan v4.1 Phase 0 item 3: clients must
+# carry the key BEFORE this file is provisioned and the service restarted.
+EnvironmentFile=-/etc/ark-memory/ark-memory.env
 ExecStartPre=/bin/sh -c 'mkdir -p /srv/ark-memory/scratch /srv/backups && mountpoint -q /srv/ark-memory/scratch || mount -o size=512M -t tmpfs tmpfs /srv/ark-memory/scratch || true'
 ExecStart=/srv/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
 Restart=on-failure

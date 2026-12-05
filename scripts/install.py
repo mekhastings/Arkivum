@@ -4,6 +4,7 @@ import shutil
 import subprocess, sys, pathlib, json, re, urllib.request, os
 
 URL = os.getenv("ARK_MEMORY_URL", "http://192.168.68.75:8765").rstrip("/")
+KEY = os.getenv("ARK_API_KEY", "")  # shared server key; clients carry it first (plan Phase 0 item 3)
 REPO = "https://github.com/mekhastings/Arkivum.git"
 print(f"Ark Memory installer -> {URL}")
 
@@ -75,7 +76,10 @@ for cfg in [pathlib.Path.home()/".config/opencode/opencode.jsonc", pathlib.Path.
     except: pass
     changed=False
     if "ark-memory-local" not in m:
-        m["ark-memory-local"]={"type":"local","command":[py_cmd,"-m","ark_memory.mcp"],"environment":{"ARK_MEMORY_URL":URL},"enabled":True}
+        env={"ARK_MEMORY_URL":URL}
+        if KEY:
+            env["ARK_API_KEY"]=KEY
+        m["ark-memory-local"]={"type":"local","command":[py_cmd,"-m","ark_memory.mcp"],"environment":env,"enabled":True}
         changed=True
     else:
         # fix existing broken `python` -> `python3` on systems without `python`
