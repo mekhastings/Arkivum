@@ -27,7 +27,10 @@ async def test_api_key_gating():
             r = await ac.post("/api/retain", json={"namespace": "coding", "content": "x"})
             assert r.status_code == 401
             r2 = await ac.post("/api/retain", headers={"X-API-Key": "test-key"}, json={"namespace": "coding", "content": "x"})
-            assert r2.status_code == 200
+            # Phase 4 contract: new retain returns 201 after commit (exact dups
+            # within a migrated DB return 200; raw-SCHEMA test DBs skip dedup).
+            assert r2.status_code == 201
+            assert r2.json()["duplicate"] is False
     finally:
         os.environ.pop("ARK_API_KEY", None)
 
