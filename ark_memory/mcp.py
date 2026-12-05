@@ -22,6 +22,8 @@ import aiosqlite
 
 # reuse DB pragmas/schema - avoid circular import with app.py
 from .db import HDD_PRAGMAS, SCHEMA, new_id, now_ts
+# Phase 3: shared namespace resolution (.ark-project upward walk > ARK_PROJECT > world)
+from .util import content_hash, resolve_namespace
 
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
 def _sanitize_fts_query(q: str) -> str:
@@ -51,6 +53,7 @@ MCP_TOOLS = [
     {"name": "reflect", "description": "queue reflect synthesis (no LLM in v1, 202 pending)", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "goal": {"type": "string"}}, "required": []}},
     {"name": "status", "description": "health + counts", "inputSchema": {"type": "object", "properties": {}, "required": []}},
     {"name": "boot", "description": "bootstrap recent memories for agent start", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "limit": {"type": "integer"}}, "required": []}},
+    {"name": "merge", "description": "explicitly supersede old memory with new (advisory suggestions require this call)", "inputSchema": {"type": "object", "properties": {"old_id": {"type": "string"}, "new_id": {"type": "string"}}, "required": ["old_id", "new_id"]}},
 ]
 
 def _use_http_proxy() -> str | None:
@@ -112,7 +115,7 @@ def create_mcp_server() -> "MCPServer":
     @server.tool(description="Save memory - tier working/episodic/learned/core/procedural, namespace world|coding|music|art|visual-media|planning|project:slug")
     async def remember(
         content: Annotated[str, "memory text, 1..10000 chars"],
-        namespace: Annotated[str, "world|coding|music|art|...|project:slug"] = "world",
+        namespace: Annotated[Optional[str], "defaults: .ark-project > ARK_PROJECT env > world"] = None,
         tier: Annotated[str, "working|episodic|learned|core|procedural"] = "episodic",
         kind: Annotated[str, "fact|event|preference|decision"] = "fact",
         agent: Annotated[Optional[str], "opencode|codex|custom"] = None,
@@ -120,6 +123,7 @@ def create_mcp_server() -> "MCPServer":
         importance: Annotated[float, "0.0-1.0"] = 0.5,
         metadata: Annotated[Optional[dict], "extra json"] = None,
     ) -> str:
+        namespace = resolve_namespace(namespace)
         if _use_http_proxy():
             out = await _http_post("/api/retain", json_data={
                 "content": content, "namespace": namespace, "tier": tier, "kind": kind,
@@ -132,16 +136,37 @@ def create_mcp_server() -> "MCPServer":
             mid = new_id()
             ts = now_ts()
             meta = json.dumps(metadata) if metadata else None
-            await db.execute(
-                "INSERT INTO memories(id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                (mid, tier, namespace, agent, kind, content, meta, importance, ts, ts, ttl_seconds),
-            )
+            # Mirror server /api/retain invariants so direct-mode rows (memory-server)
+            # participate in exact-dedup and hybrid recall. Column/table guards
+            # keep pre-migration DBs and raw-SCHEMA tests working.
+            cur_cols = await db.execute("PRAGMA table_info(memories)")
+            mem_cols = [r[1] for r in await cur_cols.fetchall()]
+            h = content_hash(content)
+            if "hash_sha256" in mem_cols:
+                sup_col = " AND superseded_by IS NULL" if "superseded_by" in mem_cols else ""
+                cur_d = await db.execute(
+                    f"SELECT id FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col} LIMIT 1",
+                    (h, namespace),
+                )
+                dup = await cur_d.fetchone()
+                if dup is not None:
+                    return json.dumps({"id": dup["id"], "duplicate": True})
+            cols = "id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds"
+            vals: list = [mid, tier, namespace, agent, kind, content, meta, importance, ts, ts, ttl_seconds]
+            if "hash_sha256" in mem_cols:
+                cols += ",hash_sha256"
+                vals.append(h)
+            placeholders = ",".join("?" for _ in vals)
+            await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
             import re as _re
             for m in _re.findall(r"@(\w+)", content):
                 eid = f"{namespace}:{m.lower()}"
                 await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id) VALUES (?,?,?,?,?)", (eid, m, "mention", namespace, mid))
+            cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ann_index_pending'")
+            if await cur_t.fetchone():
+                await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))
             await db.commit()
-            return json.dumps({"id": mid})
+            return json.dumps({"id": mid, "duplicate": False})
         finally:
             await db.close()
 
@@ -152,6 +177,7 @@ def create_mcp_server() -> "MCPServer":
         tier: Annotated[Optional[str], "filter by tier"] = None,
         limit: Annotated[int, "1..100, default 20"] = 20,
     ) -> str:
+        namespace = resolve_namespace(namespace)
         if _use_http_proxy():
             params = {"q": q, "limit": str(limit)}
             if namespace: params["namespace"] = namespace
@@ -184,6 +210,78 @@ def create_mcp_server() -> "MCPServer":
                 meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
                 results.append({"id": r["id"], "tier": r["tier"], "namespace": r["namespace"], "agent": r["agent"], "kind": r["kind"], "content": r["content"], "metadata": meta, "importance": r["importance"], "created_at": r["created_at"], "score": r["rank"]})
             return json.dumps({"results": results}, ensure_ascii=False)
+        finally:
+            await db.close()
+
+    @server.tool(description="Feedback on a memory - thumbs up/down adjusts importance (clamp(importance + 0.05*score, 0, 1)). Server dedups one vote per (client IP, memory, hour).")
+    async def feedback(
+        memory_id: Annotated[str, "memory id from recall/boot"],
+        score: Annotated[float, "thumbs: +1 up, -1 down; any value in [-1, 1]"] = 1.0,
+    ) -> str:
+        score = max(-1.0, min(1.0, float(score)))
+        if _use_http_proxy():
+            out = await _http_post("/api/feedback", json_data={"memory_id": memory_id, "score": score})
+            return json.dumps(out)
+        # direct DB (memory-server): busy_timeout-guarded single UPDATE, same clamp as server
+        db = await _db_execute("")
+        try:
+            cur = await db.execute("SELECT importance FROM memories WHERE id = ?", (memory_id,))
+            row = await cur.fetchone()
+            if row is None:
+                return json.dumps({"error": "memory not found", "memory_id": memory_id})
+            imp = row["importance"] if row["importance"] is not None else 0.5
+            new_imp = max(0.0, min(1.0, imp + 0.05 * score))
+            await db.execute(
+                "UPDATE memories SET importance = ?, updated_at = ? WHERE id = ?",
+                (new_imp, now_ts(), memory_id),
+            )
+            await db.commit()
+            return json.dumps({"status": "ok", "memory_id": memory_id, "importance": new_imp})
+        finally:
+            await db.close()
+
+    @server.tool(description="Explicitly merge two memories: supersede old with new (the only path that sets superseded_by; dedup scans only suggest). Same namespace required.")
+    async def merge(
+        old_id: Annotated[str, "memory id to supersede"],
+        new_id: Annotated[str, "canonical memory id to keep"],
+    ) -> str:
+        if _use_http_proxy():
+            out = await _http_post("/api/merge", json_data={"old_id": old_id, "new_id": new_id})
+            return json.dumps(out)
+        # direct DB (memory-server): same guards as POST /api/merge
+        db = await _db_execute("")
+        try:
+            cur_cols = await db.execute("PRAGMA table_info(memories)")
+            cols = [r[1] for r in await cur_cols.fetchall()]
+            if "superseded_by" not in cols:
+                return json.dumps({"error": "merge requires schema v3 migration"})
+            if old_id == new_id:
+                # self-merge would set superseded_by = own id, hiding the
+                # memory from recall; same guard as POST /api/merge.
+                return json.dumps({"error": "old_id and new_id must differ"})
+            cur = await db.execute(
+                "SELECT id, namespace, superseded_by FROM memories WHERE id IN (?, ?)",
+                (old_id, new_id),
+            )
+            rows = {r["id"]: r for r in await cur.fetchall()}
+            if old_id not in rows or new_id not in rows:
+                return json.dumps({"error": "memory not found"})
+            if rows[old_id]["namespace"] != rows[new_id]["namespace"]:
+                return json.dumps({"error": "cross-namespace merge refused"})
+            if rows[old_id]["superseded_by"] is not None:
+                return json.dumps({"error": "old memory already superseded"})
+            await db.execute(
+                "UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?",
+                (new_id, now_ts(), old_id),
+            )
+            cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='merge_suggestions'")
+            if await cur_t.fetchone():
+                await db.execute(
+                    "UPDATE merge_suggestions SET status = 'merged' WHERE old_id = ? AND new_id = ? AND status = 'pending'",
+                    (old_id, new_id),
+                )
+            await db.commit()
+            return json.dumps({"status": "merged", "old_id": old_id, "new_id": new_id})
         finally:
             await db.close()
 
@@ -266,9 +364,10 @@ def create_mcp_server() -> "MCPServer":
 
     @server.tool(description="Boot - recent memories for namespace, for agent startup context injection")
     async def boot(
-        namespace: Annotated[Optional[str], "filter, e.g. world|coding|project:slug"] = None,
+        namespace: Annotated[Optional[str], "defaults: .ark-project > ARK_PROJECT env > world"] = None,
         limit: Annotated[int, "1..100"] = 20,
     ) -> str:
+        namespace = resolve_namespace(namespace)
         if _use_http_proxy():
             # use export as boot source
             try:

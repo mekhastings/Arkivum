@@ -37,7 +37,15 @@ def _headers():
     return h
 
 
-def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, limit: int = 5) -> list:
+_TIMEOUT = 0.5  # never block the agent > 500ms; on failure print a degraded marker
+_degraded: list = []  # visible reasons, printed as "ark: degraded (...)" lines
+
+
+def _mark_degraded(what: str, exc) -> None:
+    _degraded.append(f"{what}: {type(exc).__name__}: {exc}")
+
+
+def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, limit: int = 10) -> list:
     """Targeted recall via memory-server REST - shared memory."""
     if not q or not q.strip():
         return []
@@ -50,27 +58,144 @@ def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, 
     url = f"{_base_url()}/api/recall?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             data = json.loads(r.read().decode())
             return data.get("results", [])
-    except Exception:
+    except Exception as exc:
+        _mark_degraded("recall", exc)
         return []
 
 
 def boot(namespace: Optional[str] = None, limit: int = 10) -> list:
-    """Boot recent memories for session start."""
-    url = f"{_base_url()}/export?format=json"
+    """Boot memories for session start via /api/boot (importance * recency ranked)."""
+    params = {"limit": str(limit)}
     if namespace:
-        url += "&" + urllib.parse.urlencode({"namespace": namespace})
+        params["namespace"] = namespace
+    url = f"{_base_url()}/api/boot?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers=_headers())
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             data = json.loads(r.read().decode())
-            # data is list[mem], sort by created_at desc
-            data = sorted(data, key=lambda x: x.get("created_at", 0), reverse=True)[:limit]
-            return data
-    except Exception:
+            return data.get("results", [])
+    except Exception as exc:
+        _mark_degraded("boot", exc)
         return []
+
+
+_RETAIN_TIMEOUT = 5.0  # explicit writes may take longer than the 0.5s recall cap
+_SPOOL_MAX = 500       # bounded spool: keep the newest entries only
+
+
+def _spool_path() -> str:
+    p = os.getenv("ARK_SPOOL_PATH")
+    if p:
+        return p
+    return os.path.join(os.path.expanduser("~"), ".ark", "spool.jsonl")
+
+
+def _spool_append(payload: dict) -> None:
+    """Phase 4: queue a failed retain as a JSON line; bounded to _SPOOL_MAX."""
+    path = _spool_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    lines: list = []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        pass
+    lines.append(json.dumps(payload, ensure_ascii=False))
+    lines = lines[-_SPOOL_MAX:]
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, path)
+
+
+def _post_retain(payload: dict) -> bool:
+    """POST one retain payload; True on 2xx (201 new / 200 dup). Never raises."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{_base_url()}/api/retain",
+        data=data,
+        headers={**_headers(), "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_RETAIN_TIMEOUT) as r:
+            r.read()
+            return True
+    except Exception as exc:
+        _mark_degraded("remember", exc)
+        return False
+
+
+def _spool_flush() -> int:
+    """Retry queued retains after a successful one. Returns delivered count."""
+    path = _spool_path()
+    if not os.path.isfile(path):
+        return 0
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = [ln for ln in f.read().splitlines() if ln.strip()]
+    except OSError:
+        return 0
+    if not lines:
+        return 0
+    remaining: list = []
+    delivered = 0
+    for ln in lines:
+        try:
+            payload = json.loads(ln)
+        except json.JSONDecodeError:
+            continue  # corrupt line: drop
+        if _post_retain(payload):
+            delivered += 1
+        else:
+            remaining.append(ln)
+    remaining = remaining[-_SPOOL_MAX:]
+    try:
+        if remaining:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(remaining) + "\n")
+            os.replace(tmp, path)
+        else:
+            os.remove(path)
+    except OSError:
+        pass
+    return delivered
+
+
+def remember(
+    content: str,
+    namespace: Optional[str] = None,
+    kind: str = "fact",
+    importance: float = 0.5,
+    tier: str = "episodic",
+    agent: Optional[str] = None,
+) -> bool:
+    """Phase 4: retain via REST with offline spool.
+
+    On success any previously spooled entries are flushed first. On failure
+    the payload is appended to ~/.ark/spool.jsonl (ARK_SPOOL_PATH overrides,
+    for tests), bounded to the newest 500 entries. Stdlib-only.
+    """
+    if not content or not content.strip():
+        return False
+    payload = {
+        "content": content.strip(),
+        "namespace": namespace or _resolve_namespace(),
+        "kind": kind,
+        "importance": importance,
+        "tier": tier,
+    }
+    if agent:
+        payload["agent"] = agent
+    if _post_retain(payload):
+        _spool_flush()
+        return True
+    _spool_append(payload)
+    return False
 
 
 def _clean_content(s: str) -> str:
@@ -90,7 +215,7 @@ def _clean_content(s: str) -> str:
 def format_memories(mems: list, header: str = "Relevant memories") -> str:
     if not mems:
         return ""
-    # filter: importance >=0.5, dedupe, strip file noise, limit 2, no extra stuff
+    # filter: importance >=0.4, dedupe, strip file noise, cap 10 entries
     cleaned = []
     seen_content = set()
     for m in mems:
@@ -108,7 +233,7 @@ def format_memories(mems: list, header: str = "Relevant memories") -> str:
             continue
         seen_content.add(content)
         cleaned.append({**m, "content": content})
-        if len(cleaned) >= 2:
+        if len(cleaned) >= 10:
             break
     if not cleaned:
         return ""
@@ -135,6 +260,38 @@ def _slugify(s: str) -> str:
     s = _re.sub(r"[^a-z0-9\-]+", "-", s)
     s = _re.sub(r"-+", "-", s).strip("-")
     return s[:64]
+
+
+def _resolve_namespace(explicit: Optional[str] = None) -> str:
+    """Phase 3: resolve project namespace identically to server-side util.resolve_namespace.
+
+    Priority: explicit argument > .ark-project file (upward walk from CWD,
+    JSON {"namespace": "<ns>", "version": 1}) > ARK_PROJECT env > "world".
+    Inlined stdlib-only so the hook stays a single replicable file.
+    """
+    if explicit and explicit.strip():
+        return explicit.strip()
+    try:
+        base = os.getcwd()
+        for _ in range(64):  # bounded upward walk
+            cand = os.path.join(base, ".ark-project")
+            if os.path.isfile(cand):
+                with open(cand, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                ns = (data or {}).get("namespace") if isinstance(data, dict) else None
+                if isinstance(ns, str) and ns.strip():
+                    return ns.strip()
+                break  # malformed file: stop walking, fall through to env
+            parent = os.path.dirname(base)
+            if parent == base:
+                break
+            base = parent
+    except Exception:
+        pass  # unreadable/malformed .ark-project: fall through to env
+    env = os.getenv("ARK_PROJECT")
+    if env and env.strip():
+        return env.strip()
+    return "world"
 
 
 def _detect_project() -> str | None:
@@ -192,7 +349,12 @@ def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_pe
     # use keywords for recall, not full prompt with stopwords
     q = _keywords(prompt)
     if namespaces is None:
-        namespaces = ["world", "coding"]
+        # Phase 3: .ark-project / ARK_PROJECT namespace leads when set
+        resolved = _resolve_namespace()
+        namespaces = [] if resolved == "world" else [resolved]
+        for d in ("world", "coding"):
+            if d not in namespaces:
+                namespaces.append(d)
         proj = _detect_project()
         if proj:
             namespaces.append(f"project:{proj}")
@@ -204,21 +366,21 @@ def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_pe
     all_mems = []
     seen = set()
     for ns in namespaces:
-        # fetch 5 to allow filtering file-path noise down to 2 clean, use keywords not full prompt
-        mems = recall(q, namespace=ns, limit=5)
+        # fetch 10 to allow filtering file-path noise down to clean entries
+        mems = recall(q, namespace=ns, limit=10)
         for m in mems:
             mid = m.get("id")
             if mid not in seen:
                 seen.add(mid)
                 all_mems.append(m)
-        if len(all_mems) >= 5:
+        if len(all_mems) >= 10:
             break
 
     if not all_mems:
         # fallback: search all but keep scoping - only global namespaces + detected project:slug
         # prevents project:other leaking into world queries
         proj_fb = _detect_project()
-        mems = recall(q, namespace=None, limit=10)
+        mems = recall(q, namespace=None, limit=20)
         filtered = []
         for m in mems:
             ns = (m.get("namespace") or "").strip()
@@ -228,13 +390,13 @@ def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_pe
             else:
                 # global categories always allowed (world etc spans projects)
                 filtered.append(m)
-            if len(filtered) >= 5:
+            if len(filtered) >= 10:
                 break
-        all_mems = filtered[:5]
+        all_mems = filtered[:10]
 
     if not all_mems:
         return ""
-    # format_memories will filter to 2 clean, importance>=0.4, no file paths
+    # format_memories will filter to 10 clean, importance>=0.4, no file paths
     return format_memories(all_mems)
 
 
@@ -242,20 +404,33 @@ def main():
     p = argparse.ArgumentParser(description="Ark Memory hook - auto-recall for any agent, all share memory-server")
     p.add_argument("--prompt", required=False, default="", help="user prompt to recall for")
     p.add_argument("--namespace", default=None, help="force namespace, else auto world+coding")
-    p.add_argument("--limit", type=int, default=2, help="per-namespace limit (clean, filtered to 2)")
+    p.add_argument("--limit", type=int, default=10, help="per-namespace limit (clean, filtered, cap 10)")
     p.add_argument("--boot", action="store_true", help="boot mode: recent memories, not recall")
     p.add_argument("--stdin", action="store_true", help="read prompt from stdin")
+    p.add_argument("--remember", default=None, metavar="CONTENT",
+                   help="retain content via REST; spools to ~/.ark/spool.jsonl on failure")
     args = p.parse_args()
+
+    if args.remember is not None:
+        ok = remember(args.remember, namespace=args.namespace)
+        print("ark: remembered" if ok else "ark: remember spooled (will retry on next success)")
+        for reason in _degraded:
+            print(f"ark: degraded ({reason})")
+        return
 
     prompt = args.prompt
     if args.stdin:
         prompt = sys.stdin.read()
 
     if args.boot:
-        mems = boot(namespace=args.namespace, limit=args.limit)
-        out = format_memories(mems, header=f"Boot memories ({args.namespace or 'all'})")
+        # Phase 3: no explicit --namespace -> resolve .ark-project / ARK_PROJECT / world
+        ns = args.namespace or _resolve_namespace()
+        mems = boot(namespace=ns, limit=args.limit)
+        out = format_memories(mems, header=f"Boot memories ({ns})")
         if out:
             print(out)
+        for reason in _degraded:
+            print(f"ark: degraded ({reason})")
         return
 
     if args.namespace:
@@ -272,6 +447,8 @@ def main():
     if out:
         # opencode hooks expect stdout to be injected as context
         print(out)
+    for reason in _degraded:
+        print(f"ark: degraded ({reason})")
 
 
 if __name__ == "__main__":

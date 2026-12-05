@@ -1,6 +1,88 @@
 import sqlite3
 
 
+def _migrate_v2(cur):
+    """user_version 1 -> 2: reflect_queue result/error/attempts + dead letter table."""
+    _guarded_add_column(cur, "reflect_queue", "result", "TEXT")
+    _guarded_add_column(cur, "reflect_queue", "error", "TEXT")
+    _guarded_add_column(cur, "reflect_queue", "attempts", "INTEGER DEFAULT 0")
+    cur.execute("""CREATE TABLE IF NOT EXISTS reflect_dead_letter (
+        id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES reflect_queue(id),
+        error_message TEXT, attempt_count INTEGER, last_attempt_at INTEGER
+    )""")
+    # Verify columns exist before setting version
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(reflect_queue)").fetchall()]
+    if 'result' not in col_check or 'error' not in col_check:
+        raise RuntimeError("Migration verification failed -- missing columns")
+    # Verify dead_letter table exists
+    dl_exists = cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflect_dead_letter'"
+    ).fetchone()
+    if not dl_exists:
+        raise RuntimeError("Migration verification failed -- reflect_dead_letter table missing")
+
+
+def _guarded_add_column(cur, table: str, column: str, decl: str):
+    cols = [row[1] for row in cur.execute(f"PRAGMA table_info({table})").fetchall()]
+    if column not in cols:
+        cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def _migrate_v3(cur):
+    """user_version 2 -> 3: hybrid-recall columns + dedup/ANN bookkeeping tables.
+
+    Additive only (plan Phase 0): hash_sha256 (exact dedup), superseded_by
+    (merge supersession), vec BLOB (embedding). `namespace` already exists;
+    `id` stays the PK (no memory_id column anywhere). Consolidates the
+    unused memory_vec table into memories.vec in the same transaction.
+    """
+    _guarded_add_column(cur, "memories", "hash_sha256", "TEXT")
+    _guarded_add_column(cur, "memories", "superseded_by", "TEXT")
+    _guarded_add_column(cur, "memories", "vec", "BLOB")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_hash ON memories(hash_sha256)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_superseded ON memories(superseded_by)")
+    # Bookkeeping tables for ANN index consistency and merge suggestions.
+    cur.execute("""CREATE TABLE IF NOT EXISTS ann_index_pending (
+        id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL
+    )""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS merge_suggestions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        old_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        new_id TEXT NOT NULL REFERENCES memories(id) ON DELETE CASCADE,
+        namespace TEXT NOT NULL,
+        similarity REAL NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','merged','dismissed')),
+        created_at INTEGER NOT NULL,
+        UNIQUE(old_id, new_id)
+    )""")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_merge_sugg_status ON merge_suggestions(status, created_at)")
+    # Consolidate memory_vec -> memories.vec (table verified unused; single transaction).
+    has_vec_table = cur.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_vec'"
+    ).fetchone()
+    if has_vec_table:
+        cur.execute("""
+            UPDATE memories SET vec = (
+                SELECT mv.embedding FROM memory_vec mv WHERE mv.id = memories.id
+            )
+            WHERE vec IS NULL
+              AND EXISTS (SELECT 1 FROM memory_vec mv WHERE mv.id = memories.id)
+        """)
+        cur.execute("DROP TABLE memory_vec")
+    # Verify before bumping version.
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(memories)").fetchall()]
+    for col in ("hash_sha256", "superseded_by", "vec"):
+        if col not in col_check:
+            raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
+
+
+_MIGRATIONS = {
+    2: _migrate_v2,
+    3: _migrate_v3,
+}
+
+
 def apply_schema_migration(db_path):
     conn = sqlite3.connect(db_path)
     cur = conn.cursor()
@@ -9,31 +91,20 @@ def apply_schema_migration(db_path):
     cur.execute("PRAGMA user_version")
     current_version = cur.fetchone()[0] or 0
 
-    if current_version >= 2:
-        return  # Already applied
+    todo = sorted(v for v, fn in _MIGRATIONS.items() if current_version < v)
+    if not todo:
+        conn.close()
+        return  # Already up to date; idempotent re-run safe
 
     try:
         cur.execute("BEGIN IMMEDIATE")
         cur.execute("PRAGMA busy_timeout=5000")
-        cur.execute("ALTER TABLE reflect_queue ADD COLUMN result TEXT")
-        cur.execute("ALTER TABLE reflect_queue ADD COLUMN error TEXT")
-        cur.execute("ALTER TABLE reflect_queue ADD COLUMN attempts INTEGER DEFAULT 0")
-        cur.execute("""CREATE TABLE IF NOT EXISTS reflect_dead_letter (
-            id INTEGER PRIMARY KEY, job_id INTEGER REFERENCES reflect_queue(id),
-            error_message TEXT, attempt_count INTEGER, last_attempt_at INTEGER
-        )""")
-        # Verify columns exist before setting version
-        col_check = [row[1] for row in cur.execute("PRAGMA table_info(reflect_queue)").fetchall()]
-        if 'result' not in col_check or 'error' not in col_check:
-            raise RuntimeError("Migration verification failed -- missing columns")
-        # Verify dead_letter table exists
-        dl_exists = cur.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='reflect_dead_letter'"
-        ).fetchone()
-        if not dl_exists:
-            raise RuntimeError("Migration verification failed -- reflect_dead_letter table missing")
-        cur.execute("PRAGMA user_version = 2")
+        for target in todo:
+            _MIGRATIONS[target](cur)
+            cur.execute(f"PRAGMA user_version = {target}")
         conn.commit()
     except Exception as e:
         conn.rollback()
         raise RuntimeError(f"Schema migration failed: {e}")
+    finally:
+        conn.close()

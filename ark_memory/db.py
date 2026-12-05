@@ -13,7 +13,24 @@ HDD_PRAGMAS = [
     "PRAGMA cache_size=-8192;",
     "PRAGMA foreign_keys=ON;",
     "PRAGMA journal_size_limit=33554432;",
+    "PRAGMA busy_timeout=5000;",
 ]
+
+
+async def ensure_fresh_auto_vacuum(db: aiosqlite.Connection) -> None:  # type: ignore[no-any-unimported]
+    """Enable auto_vacuum=FULL on fresh DBs only (plan Phase 0 item 2).
+
+    SQLite forbids changing auto_vacuum once tables exist, so we check
+    sqlite_master first and silently skip existing DBs. Existing DBs get
+    auto_vacuum via scripts/enable_auto_vacuum.py (documented copy-and-rebuild).
+    """
+    try:
+        cur = await db.execute("SELECT count(*) FROM sqlite_master WHERE type='table'")
+        row = await cur.fetchone()
+        if row is not None and row[0] == 0:
+            await db.execute("PRAGMA auto_vacuum=FULL")
+    except Exception:
+        pass  # never block a write path on the vacuum preference
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS memories (
@@ -41,7 +58,6 @@ CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
   DELETE FROM memories_fts WHERE rowid=old.rowid;
   INSERT INTO memories_fts(rowid, content, namespace, tier) VALUES (new.rowid, new.content, new.namespace, new.tier);
 END;
-CREATE TABLE IF NOT EXISTS memory_vec (id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, embedding BLOB);
 CREATE TABLE IF NOT EXISTS entities (id TEXT PRIMARY KEY, label TEXT NOT NULL, type TEXT, namespace TEXT, memory_id TEXT REFERENCES memories(id) ON DELETE SET NULL);
 CREATE TABLE IF NOT EXISTS links (src TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE, dst TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE, label TEXT, weight REAL DEFAULT 1.0, PRIMARY KEY(src,dst));
 CREATE INDEX IF NOT EXISTS idx_mem_ns_tier ON memories(namespace,tier,created_at);
@@ -62,6 +78,9 @@ CREATE INDEX IF NOT EXISTS idx_reflect_status ON reflect_queue(status, created_a
 async def init_db(db_path: str | Path) -> aiosqlite.Connection:  # type: ignore[no-any-unimported]
     db = await aiosqlite.connect(str(db_path))
     db.row_factory = aiosqlite.Row
+    # auto_vacuum must be set BEFORE journal_mode=WAL: SQLite silently ignores
+    # the change while WAL is active (verified empirically, Python 3.14/SQLite).
+    await ensure_fresh_auto_vacuum(db)
     for pragma in HDD_PRAGMAS:
         await db.execute(pragma)
     await db.executescript(SCHEMA)

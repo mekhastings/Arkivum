@@ -23,6 +23,16 @@ class RetainRequest(BaseModel):
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
+class FeedbackRequest(BaseModel):
+    memory_id: str = Field(min_length=1, max_length=64)
+    score: float = Field(ge=-1.0, le=1.0, description="thumbs: +1 up, -1 down")
+
+
+class MergeRequest(BaseModel):
+    old_id: str = Field(min_length=1, max_length=64, description="memory to supersede")
+    new_id: str = Field(min_length=1, max_length=64, description="canonical memory to keep")
+
+
 class RecallParams(BaseModel):
     q: str = Field(min_length=1, max_length=500)
     namespace: Optional[str] = None
