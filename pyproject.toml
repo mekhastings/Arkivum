@@ -12,8 +12,7 @@ dependencies = [
   "httpx>=0.27",
   "anyio>=4.3",
   "mcp>=2.1",
-  "annoy>=1.17",
-  "numpy>=1.26",
+  "sqlite-vec>=0.1.9",
 ]
 
 [project.optional-dependencies]
