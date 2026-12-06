@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import threading
 import time
 from pathlib import Path
 import logging
@@ -53,7 +52,7 @@ def get_db_path() -> str:
     return raw
 
 
-# --- Phase 1: embedding client, swap-tolerant breaker, ANN index, hybrid recall ---
+# --- Phase 1: embedding client, swap-tolerant breaker, sqlite-vec ANN, hybrid recall ---
 
 _EMBED_URL = os.getenv("ARK_EMBEDDING_URL", "http://127.0.0.1:8080")
 _EMBED_TIMEOUT = 10.0       # seconds per attempt; llama-swap cold loads can take seconds
@@ -62,8 +61,7 @@ _BREAKER_COOLDOWN = 60.0    # half-open probe interval
 _EMBED_DIM = int(os.getenv("ARK_EMBED_DIM", "768"))
 _ANN_TOP_K = 200            # candidate narrowing width
 _BACKFILL_CHUNK = 500       # rows per embed chunk (pacing under CPU quota)
-_ANN_TREES = 10
-_ANN_REBUILD_INTERVAL = 900.0  # drain + rebuild check every 15 min
+_MAINT_INTERVAL = 900.0     # drain + vec resync + dedup scan every 15 min
 
 # Phase 4: async dedup. Exact dup = sync hash lookup at retain (instant 200).
 # Near dup = async ANN scan; cosine above threshold + same namespace persists an
@@ -75,10 +73,13 @@ _MERGE_SCAN_K = 4             # ANN neighbors examined per row (self + 3)
 _embed_state = {"failures": 0, "open_until": 0.0}
 _embed_client = None
 _feedback_seen: dict = {}  # (client_ip, memory_id, hour_bucket) -> hour; dedups re-votes
-_ann_state = (None, [])  # (annoy.AnnoyIndex | None, [memory_id per position]) - swapped atomically
-# Serializes ANN rebuilds: /api/merge, /api/admin/reindex and the maintenance
-# loop can all trigger one concurrently, and annoy writes are not thread-safe.
-_ANN_BUILD_LOCK = threading.Lock()
+# v4.2: sqlite-vec replaced annoy. The vec0 virtual table lives in the same DB
+# as the memories.vec ground truth -- no separate index file, no rebuild drift,
+# no cross-thread lock. _vec_state is process-global: "unknown" (not tried
+# yet), "ok" (extension loaded at least once), "unavailable" (import/load
+# failed; warn once, stay BM25-only for the process lifetime).
+_VEC_TABLE = "memory_vec_idx"  # not "memory_vec": the v3 migration dropped that legacy name
+_vec_state = "unknown"
 _maintenance_task: Optional[asyncio.Task] = None
 _vacuum_task: Optional[asyncio.Task] = None
 # Set by retain after a committed write; wakes the maintenance loop early so
@@ -163,16 +164,6 @@ def _cosine(a, b) -> float:
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-def _ann_path() -> Optional[str]:
-    p = os.getenv("ARK_ANN_PATH")
-    if p:
-        return p
-    dbp = get_db_path()
-    if dbp.startswith("file:"):
-        return None  # ephemeral shared-memory DB: in-memory index only
-    return os.path.join(os.path.dirname(os.path.abspath(dbp)), "memory.ann")
-
-
 def _recall_result(r, score) -> dict:
     meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
     return {
@@ -190,90 +181,115 @@ def _recall_result(r, score) -> dict:
     }
 
 
-async def _rebuild_ann_index(db) -> None:
-    """Rebuild the annoy index from memories.vec ground truth (all rows with a
-    vector, superseded excluded). annoy is not async-safe for concurrent
-    writes; build in a worker thread, then swap the (index, ids) tuple
-    atomically so readers never see mismatched halves."""
-    global _ann_state
+async def _vec_ext_load(db) -> bool:
+    """Load the sqlite-vec extension on this connection. Every aiosqlite
+    connection that touches the vec0 table needs its own load_extension call
+    (both are coroutines in aiosqlite -- they run on the worker thread); the
+    module-level tri-state only suppresses repeated warnings after a definitive
+    failure."""
+    global _vec_state
+    if _vec_state == "unavailable":
+        return False
+    try:
+        import sqlite_vec
+
+        await db.enable_load_extension(True)
+        await db.load_extension(sqlite_vec.loadable_path())
+        _vec_state = "ok"
+        return True
+    except Exception as exc:
+        _vec_state = "unavailable"
+        logging.warning("sqlite-vec unavailable (%s); ANN recall disabled (BM25-only)", exc)
+        return False
+
+
+async def _ensure_vec_table(db) -> bool:
+    """Create the vec0 virtual table if missing. Extension-dependent, so it
+    is never part of SCHEMA or the migration -- lifespan and lazy callers
+    create it. Returns False when the extension cannot load or the existing
+    table's dimension does not match ARK_EMBED_DIM (degraded BM25-only)."""
+    if not await _vec_ext_load(db):
+        return False
+    cur = await db.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (_VEC_TABLE,)
+    )
+    row = await cur.fetchone()
+    if row is None:
+        await db.execute(
+            f"CREATE VIRTUAL TABLE IF NOT EXISTS {_VEC_TABLE} "
+            f"USING vec0(memory_rowid INTEGER PRIMARY KEY, embedding FLOAT[{_EMBED_DIM}])"
+        )
+        return True
+    if f"FLOAT[{_EMBED_DIM}]" not in (row[0] or ""):
+        logging.error(
+            "%s dimension mismatch (existing table vs ARK_EMBED_DIM=%d); "
+            "ANN disabled until an operator recreates it",
+            _VEC_TABLE,
+            _EMBED_DIM,
+        )
+        return False
+    return True
+
+
+async def _sync_vec_table(db) -> int:
+    """Full resync of the vec0 table from memories.vec ground truth (v4.2
+    replacement for the annoy rebuild): normalized float32 LE blobs, superseded
+    and wrong-dimension rows excluded. DELETE + INSERT + commit in one
+    transaction; a mid-sync failure rolls back and leaves the previous contents
+    intact. Returns rows synced."""
+    if not await _ensure_vec_table(db):
+        return 0
     cur = await db.execute("PRAGMA table_info(memories)")
     cols = [r[1] for r in await cur.fetchall()]
     if "vec" not in cols:
-        return
+        return 0
     cur = await db.execute(
-        "SELECT id, vec FROM memories WHERE vec IS NOT NULL"
+        "SELECT rowid, vec FROM memories WHERE vec IS NOT NULL"
         + (" AND superseded_by IS NULL" if "superseded_by" in cols else "")
     )
     rows = await cur.fetchall()
-    if not rows:
-        _ann_state = (None, [])
-        return
-
-    def _build():
-        from annoy import AnnoyIndex
-
-        idx = AnnoyIndex(_EMBED_DIM, "angular")  # angular == cosine on normalized vectors
-        ids: list = []
-        for mid, blob in rows:
-            vec = _blob_to_vec(blob)
-            if len(vec) != _EMBED_DIM:
-                continue
-            idx.add_item(len(ids), _normalize(vec))
-            ids.append(mid)
-        if idx.get_n_items():
-            idx.build(_ANN_TREES)
-        return idx, ids
-
-    try:
-        with _ANN_BUILD_LOCK:
-            idx, ids = await asyncio.to_thread(_build)
-            # Swap BEFORE persisting: on Windows annoy keeps the saved file
-            # handle open until the index object is destroyed (annoy #388),
-            # so the outgoing index's hold on the .ann file must be released
-            # before the file can be rewritten. Readers still see a consistent
-            # (index, ids) pair throughout.
-            _ann_state = (idx, ids)
-            path = _ann_path()
-            if path:
-                _persist_ann(idx, path)
-    except ImportError:
-        logging.warning("annoy not installed; ANN recall disabled (BM25-only)")
-        return
+    await db.execute(f"DELETE FROM {_VEC_TABLE}")
+    batch = []
+    for r in rows:
+        vec = _blob_to_vec(r["vec"])
+        if len(vec) != _EMBED_DIM:
+            continue
+        batch.append((r["rowid"], _vec_to_blob(_normalize(vec))))
+    if batch:
+        await db.executemany(
+            f"INSERT INTO {_VEC_TABLE}(memory_rowid, embedding) VALUES (?, ?)", batch
+        )
+    await db.commit()
+    return len(batch)
 
 
-def _persist_ann(idx, path: str) -> None:
-    """Write the persisted .ann file, working around the Windows handle hold:
-    annoy refuses to save over a path whose previous file is still open, so
-    the old file is removed first (with retries while an in-flight reader may
-    briefly hold the outgoing index). Persistence is a cache -- on failure the
-    fresh in-memory index stays active and the file is simply rebuilt later.
-    Must be called with _ANN_BUILD_LOCK held."""
-    for attempt in range(5):
-        try:
-            if os.path.exists(path):
-                os.remove(path)
-            idx.save(path)
-            return
-        except PermissionError:
-            # WinError 32: outgoing index not yet collected (in-flight recall).
-            time.sleep(0.2 * (attempt + 1))
-        except OSError as exc:
-            logging.warning("ANN index persist failed (in-memory index active): %s", exc)
-            return
-    logging.warning("ANN index persist skipped: %s still locked", path)
-
-
-async def _ann_search(qvec: list, k: int) -> list:
-    """ANN candidate narrowing: top-k memory ids for the query vector."""
-    ann, ids = _ann_state
-    if ann is None or not ids:
+async def _ann_search(db, qvec: list, k: int) -> list:
+    """ANN candidate narrowing via sqlite-vec KNN: top-k memory ids for the
+    query vector. L2 distance on normalized vectors orders identically to
+    cosine (||a-b||^2 = 2 - 2*cos), so the default metric is exact here; the
+    final ranking still reranks by exact cosine from the SQLite BLOBs. Any
+    failure (extension, dimension, empty table) degrades to [] == BM25-only,
+    the same contract the missing-annoy path had."""
+    if not await _ensure_vec_table(db):
         return []
-
-    def _do():
-        return ann.get_nns_by_vector(qvec, k, include_distances=False)
-
-    positions = await asyncio.to_thread(_do)
-    return [ids[p] for p in positions if p < len(ids)]
+    try:
+        cur = await db.execute(
+            f"SELECT memory_rowid FROM {_VEC_TABLE} "
+            f"WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            (_vec_to_blob(_normalize(qvec)), k),
+        )
+        rowids = [r[0] for r in await cur.fetchall()]
+    except Exception as exc:
+        logging.warning("vec0 KNN query failed (%s); BM25-only for this call", exc)
+        return []
+    if not rowids:
+        return []
+    ph = ",".join("?" for _ in rowids)
+    cur = await db.execute(
+        f"SELECT rowid, id FROM memories WHERE rowid IN ({ph})", rowids
+    )
+    by_rowid = {r[0]: r[1] for r in await cur.fetchall()}
+    return [by_rowid[rid] for rid in rowids if rid in by_rowid]
 
 
 async def _drain_and_backfill() -> bool:
@@ -356,17 +372,14 @@ async def _table_exists(db, name: str) -> bool:
 
 
 async def _dedup_scan(chunk_size: int = 64) -> int:
-    """Phase 4 near-dup scan. For each indexed row (newest first), ANN top-k
-    narrows candidates; exact cosine from SQLite BLOBs decides (annoy angular
-    distance is only for narrowing). Same-namespace + not-superseded pairs at
+    """Phase 4 near-dup scan. For each indexed row (newest first), vec0 KNN
+    top-k narrows candidates; exact cosine from SQLite BLOBs decides (the KNN
+    metric is only for narrowing). Same-namespace + not-superseded pairs at
     or above _MERGE_SIM_THRESHOLD persist an advisory merge_suggestions row
     (INSERT OR IGNORE; old/new canonicalized by created_at). Suggestions are
     never auto-applied -- only an explicit merge call sets superseded_by.
     Paced chunks with sleeps keep recall p95 flat. Returns rows inserted."""
     db_path = get_db_path()
-    ann, ids = _ann_state
-    if ann is None or not ids:
-        return 0
     global _dedup_watermark
     watermark = int(_dedup_watermark)
     db = await aiosqlite.connect(db_path)
@@ -374,6 +387,8 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
     try:
         db.row_factory = aiosqlite.Row
         if not await _table_exists(db, "merge_suggestions"):
+            return 0
+        if not await _ensure_vec_table(db):
             return 0
         # newest-first: fresh retains are scanned in the first chunk, so a new
         # near-dup is suggested within one cycle even on a big corpus.
@@ -411,7 +426,7 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                 vec = _blob_to_vec(r["vec"])
                 if len(vec) != _EMBED_DIM:
                     continue
-                neighbors = await _ann_search(_normalize(vec), _MERGE_SCAN_K)
+                neighbors = await _ann_search(db, _normalize(vec), _MERGE_SCAN_K)
                 for nid in neighbors:
                     if nid == r["id"]:
                         continue
@@ -511,7 +526,7 @@ async def _vacuum_maintenance_loop(interval: float = _VACUUM_INTERVAL) -> None:
             logging.warning("vacuum maintenance cycle failed: %s", exc)
 
 
-async def _ann_maintenance_loop(interval: float = _ANN_REBUILD_INTERVAL) -> None:
+async def _ann_maintenance_loop(interval: float = _MAINT_INTERVAL) -> None:
     while True:
         # consume any wake signal before processing so a retain landing
         # mid-cycle triggers an immediate follow-up cycle instead of being
@@ -522,7 +537,7 @@ async def _ann_maintenance_loop(interval: float = _ANN_REBUILD_INTERVAL) -> None
             if await _drain_and_backfill():
                 db = await aiosqlite.connect(get_db_path())
                 try:
-                    await _rebuild_ann_index(db)
+                    await _sync_vec_table(db)
                 finally:
                     await db.close()
                 # Phase 4: scan freshly embedded rows for near-dups right
@@ -587,16 +602,17 @@ async def lifespan(app: FastAPI):  # type: ignore
         db = await init_db(db_path)
         await db.close()
         await asyncio.to_thread(apply_schema_migration, db_path)
-        # Phase 1: build ANN index from existing vectors, then keep it fresh
-        # (drain ann_index_pending + backfill every 15 min; rebuild on drift).
+        # Phase 1 (v4.2): create + resync the sqlite-vec table from existing
+        # vectors, then keep it fresh (drain ann_index_pending + backfill every
+        # 15 min; resync on drift).
         try:
             db = await aiosqlite.connect(db_path)
             try:
-                await _rebuild_ann_index(db)
+                await _sync_vec_table(db)
             finally:
                 await db.close()
         except Exception as exc:
-            logging.warning("ANN index bootstrap failed: %s", exc)
+            logging.warning("sqlite-vec bootstrap failed: %s", exc)
         _maintenance_wake = asyncio.Event()
         _dedup_watermark = 0.0
         _maintenance_task = asyncio.create_task(_ann_maintenance_loop())
@@ -849,17 +865,21 @@ async def recall(
         # Embedder down / breaker open: BM25-only with explicit degraded flag.
         return {"results": results, "degraded": True}
     qvec = _normalize(vecs[0])
-    # Candidate narrowing: ANN top-200, then exact rerank from SQLite BLOBs.
-    cand_ids = await _ann_search(qvec, _ANN_TOP_K)
+    # Candidate narrowing: sqlite-vec top-200, then exact rerank from SQLite BLOBs.
+    cand_ids = await _ann_search(db, qvec, _ANN_TOP_K)
     merged: dict = {}
     for r in rows:
         merged[r["id"]] = {"row": r, "bm25": r["rank"], "sim": None}
     if cand_ids:
         ph = ",".join("?" for _ in cand_ids)
+        # Belt-and-braces supersession filter on the ANN candidate path: the
+        # merge endpoint also deletes the row's vec entry immediately, but a
+        # stale vec0 row must never surface a superseded memory.
+        sup_filter = " AND m.superseded_by IS NULL" if "superseded_by" in mem_cols else ""
         cur = await db.execute(
             f"SELECT m.id, m.tier, m.namespace, m.agent, m.kind, m.content, m.metadata_json, "
             f"m.importance, m.created_at, m.updated_at, m.vec, m.ttl_seconds "
-            f"FROM memories m WHERE m.id IN ({ph})",
+            f"FROM memories m WHERE m.id IN ({ph}){sup_filter}",
             cand_ids,
         )
         now = now_ts()
@@ -1022,8 +1042,17 @@ async def merge_memories(req: MergeRequest, db: aiosqlite.Connection = Depends(g
             (req.old_id, req.new_id),
         )
     await db.commit()
-    # rebuild so the superseded row leaves the ANN index immediately
-    await _rebuild_ann_index(db)
+    # Drop the superseded row's vector immediately so it leaves ANN candidate
+    # narrowing without waiting for the next maintenance resync (the recall
+    # candidate query also filters superseded_by as belt-and-braces).
+    if await _ensure_vec_table(db):
+        cur = await db.execute("SELECT rowid FROM memories WHERE id = ?", (req.old_id,))
+        row = await cur.fetchone()
+        if row is not None:
+            await db.execute(
+                f"DELETE FROM {_VEC_TABLE} WHERE memory_rowid = ?", (row[0],)
+            )
+            await db.commit()
     return {"status": "merged", "old_id": req.old_id, "new_id": req.new_id}
 
 
@@ -1035,20 +1064,23 @@ async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[T
 @app.post("/api/admin/reindex", dependencies=[Depends(require_api_key)])
 async def admin_reindex(db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     """On-demand ANN maintenance: drain pending embeds, backfill missing
-    vectors, rebuild the annoy index only if rows were written (drift), then
-    scan freshly embedded rows for near-dup merge suggestions (Phase 4)."""
+    vectors, resync the sqlite-vec table only if rows were written (drift),
+    then scan freshly embedded rows for near-dup merge suggestions (Phase 4)."""
     wrote = await _drain_and_backfill()
     rebuilt = False
     suggestions = 0
     if wrote:
-        await _rebuild_ann_index(db)
+        await _sync_vec_table(db)
         rebuilt = True
         suggestions = await _dedup_scan()
-    ann, ids = _ann_state
+    indexed = 0
+    if await _ensure_vec_table(db):
+        cur = await db.execute(f"SELECT COUNT(*) FROM {_VEC_TABLE}")
+        indexed = (await cur.fetchone())[0]
     return {
         "drained_and_backfilled": wrote,
         "rebuilt": rebuilt,
-        "ann_indexed": len(ids) if ann is not None else 0,
+        "ann_indexed": indexed,
         "merge_suggestions_created": suggestions,
     }
 
