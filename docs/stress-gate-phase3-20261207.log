@@ -1,0 +1,24 @@
+=== Phase 3 concurrency gate (D1) ===
+host=FMP-01 python=3.14.6 sqlite=3.50.4 platform=Windows-11-10.0.26300-SP0
+agents=8 ops/agent=30 commit-latency=uniform(0,5.0)ms skip=-
+                             500 Internal Server Error"                        
+                             500 Internal Server Error"                        
+                             500 Internal Server Error"                        
+
+S1: 141 retains, 19 single-vote feedbacks, 79 recall samples
+
+=== GATE CHECKS ===
+  [PASS] zero lost writes
+  [PASS] no stray stress rows
+  [PASS] zero clobbered importance
+  [PASS] recall p95 < 500ms (p95=36.4ms)
+  [PASS] no busy_timeout expiry errors
+  [PASS] zero unexpected errors
+  [PASS] S2 server healthy after kills
+  [PASS] S2 integrity_check ok
+  [PASS] S2 FTS5 integrity-check ok
+  [PASS] S3 faults surfaced as 5xx
+  [PASS] S3 no partial rows
+  [PASS] S3 recovers after fault clears
+
+VERDICT: PASS
