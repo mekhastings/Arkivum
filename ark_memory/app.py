@@ -55,6 +55,7 @@ def get_db_path() -> str:
 # --- Phase 1: embedding client, swap-tolerant breaker, sqlite-vec ANN, hybrid recall ---
 
 _EMBED_URL = os.getenv("ARK_EMBEDDING_URL", "http://127.0.0.1:8080")
+_EMBED_MODEL = os.getenv("ARK_EMBED_MODEL", "embeddinggemma-300m-Q4_0")
 _EMBED_TIMEOUT = 10.0       # seconds per attempt; llama-swap cold loads can take seconds
 _BREAKER_THRESHOLD = 5      # consecutive failures before the breaker opens
 _BREAKER_COOLDOWN = 60.0    # half-open probe interval
@@ -93,12 +94,15 @@ _dedup_watermark: float = 0.0
 
 
 async def embed_texts(texts: list) -> Optional[list]:
-    """Embed via ARK_EMBEDDING_URL (POST /embed single, /embed/batch for many).
+    """Embed via ARK_EMBEDDING_URL using the OpenAI-compatible
+    POST /v1/embeddings (llama-swap/llama-server native; the model field
+    names the swapsycl alias, e.g. ARK_EMBED_MODEL).
 
-    Returns list of float vectors, or None when the service is unavailable and
-    recall must fall back to BM25-only. Breaker: 10s timeout per attempt,
-    opens after _BREAKER_THRESHOLD consecutive failures, half-open probe every
-    _BREAKER_COOLDOWN seconds (no fast-fail on the first cold call).
+    Returns list of float vectors in input order, or None when the service is
+    unavailable and recall must fall back to BM25-only. Breaker: 10s timeout
+    per attempt, opens after _BREAKER_THRESHOLD consecutive failures,
+    half-open probe every _BREAKER_COOLDOWN seconds (no fast-fail on the
+    first cold call).
     """
     global _embed_client
     if not texts:
@@ -113,14 +117,16 @@ async def embed_texts(texts: list) -> Optional[list]:
     if _embed_client is None:
         _embed_client = httpx.AsyncClient(timeout=_EMBED_TIMEOUT)
     try:
-        if len(texts) == 1:
-            r = await _embed_client.post(f"{_EMBED_URL}/embed", json={"text": texts[0]})
-            r.raise_for_status()
-            vecs = [r.json()["vector"]]
-        else:
-            r = await _embed_client.post(f"{_EMBED_URL}/embed/batch", json={"texts": texts})
-            r.raise_for_status()
-            vecs = r.json()["vectors"]
+        # One call shape for single and batch: OpenAI embeddings input list.
+        # Sort by the response index so order matches the input even if a
+        # proxy reorders data items.
+        r = await _embed_client.post(
+            f"{_EMBED_URL}/v1/embeddings",
+            json={"model": _EMBED_MODEL, "input": texts},
+        )
+        r.raise_for_status()
+        data = sorted(r.json()["data"], key=lambda d: d.get("index", 0))
+        vecs = [d["embedding"] for d in data]
         _embed_state["failures"] = 0
         _embed_state["open_until"] = 0.0
         return vecs
