@@ -210,6 +210,17 @@ async def run(args):
 
     aiosqlite.connect, _ = make_connect(args.latency_ms)
     try:
+        # Fidelity (review M2): build the DB through the production migration
+        # path so retain's dedup SELECT, the superseded/tombstone filters and
+        # the importance-weighted ORDER BY branch all execute under load.
+        # Documented fidelity limit: recall's embedder/ANN branch stays dark
+        # -- no row ever gets a vec without the lifespan maintenance loop,
+        # and the embedder service is out of scope for this replica.
+        from ark_memory.db import init_db
+        from ark_memory.schema_migration import apply_schema_migration
+        _db = await init_db(db_path)
+        await _db.close()
+        await asyncio.to_thread(apply_schema_migration, db_path)
         from ark_memory.app import app  # imported after ARK_DB is set
         APP = app
         report = {"ids": [], "fed": set(), "errors": [], "locked": 0, "recall_ms": []}
