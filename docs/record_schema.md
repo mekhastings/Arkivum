@@ -1,0 +1,245 @@
+# Arkivum Memory-Record Schema (canonical)
+
+- **schema_version:** 5 (`PRAGMA user_version`, bumped by `ark_memory/schema_migration.py:118-123,144`)
+- **doc_version:** 1.0
+- **date:** 2026-12-07
+- **source commit:** `e948ded` (`git rev-parse --short HEAD`)
+
+Every claim below was verified against the code at that commit. Citations are
+`file:line`. This doc is descriptive, not prescriptive: where the plan and the
+code disagree, the code wins and the disagreement is called out inline.
+
+---
+
+## 1. Record fields — `memories` table
+
+Base DDL: `ark_memory/db.py:36-53`. Columns added later by guarded migrations
+(`_guarded_add_column`, `ark_memory/schema_migration.py:25-28`); note that the
+base `SCHEMA` string already contains the v4 columns (`deleted_at`, `harness`)
+for **fresh** DBs (`ark_memory/db.py:49-52`), while pre-existing DBs receive
+them via migration v4 (`ark_memory/schema_migration.py:87-88`).
+
+| Column | SQLite type | Constraints | Added in | Meaning |
+|---|---|---|---|---|
+| `id` | TEXT | PRIMARY KEY | base (`db.py:37`) | 12-hex-char id, `uuid4().hex[:12]` (`db.py:106-107`) |
+| `tier` | TEXT | `CHECK(tier IN ('working','episodic','learned','core','procedural')) NOT NULL` | base (`db.py:38`) | Memory tier; enum mirrors `models.py:7-12` |
+| `namespace` | TEXT | NOT NULL | base (`db.py:39`) | Scope key; client pattern `^[a-z0-9:_\-\.]+$` (`models.py:20`), e.g. `world`, `coding`, `project:slug` |
+| `agent` | TEXT | nullable | base (`db.py:40`) | Optional client agent label, max 64 chars (`models.py:23`) |
+| `harness` | TEXT | nullable | v4 (`schema_migration.py:88`; fresh DBs `db.py:52`) | Client-declared provenance label (`opencode`/`codex`/...), recorded verbatim; honest label, not device assurance (`models.py:27-30`, `app.py:1026-1029`) |
+| `kind` | TEXT | NOT NULL | base (`db.py:41`) | Content kind, default `"fact"`, max 32 (`models.py:22`); `core`/`procedural` kinds pass through tier policy (`tiering.py:15-16`) |
+| `content` | TEXT | NOT NULL | base (`db.py:42`) | Memory text; client max 10000 chars (`models.py:21`); stored post-scrim (`app.py:959-966`) |
+| `metadata_json` | TEXT | nullable | base (`db.py:43`) | JSON-serialized `metadata` dict from the request (`models.py:25`, `app.py:996`). **Plan note:** the plan calls this `metadata`; the column is `metadata_json`, the request field is `metadata` |
+| `importance` | REAL | NOT NULL | base (`db.py:44`) | 0.0-1.0, default 0.5 (`models.py:26`); nudged by feedback `clamp(imp + 0.05*score, 0, 1)` (`app.py:1273`) |
+| `frequency` | INTEGER | DEFAULT 0 | base (`db.py:45`) | Present but effectively inert: retain always writes `frequency=1` (`app.py:968-971`), so the learned branch (`importance>0.8 AND frequency>=3`, `tiering.py:19-20`) is dead code on purpose until real cross-context frequency lands |
+| `created_at` | INTEGER | NOT NULL | base (`db.py:46`) | Unix seconds, `now_ts() = int(time.time())` (`db.py:109-110`) |
+| `updated_at` | INTEGER | NOT NULL | base (`db.py:47`) | Unix seconds |
+| `ttl_seconds` | INTEGER | nullable | base (`db.py:48`) | Optional expiry; recall/boot filter `created_at + ttl_seconds > now` (`app.py:1245-1246`) |
+| `deleted_at` | INTEGER | nullable | v4 (`schema_migration.py:87`) | Soft-delete tombstone: NULL = live, set = hidden from every read path, restorable for 90 days (`app.py:1382-1394`) |
+| `hash_sha256` | TEXT | nullable + index `idx_memories_hash` | v3 (`schema_migration.py:39,42`) | Exact-dedup hash of scrirmed content: NFC + casefold + whitespace normalization (`app.py:998-1011`) |
+| `superseded_by` | TEXT | nullable + index `idx_memories_superseded` | v3 (`schema_migration.py:40,43`) | Set on merge; points at the canonical memory that replaces this one (`app.py:1349`, `models.py:46-48`) |
+| `vec` | BLOB | nullable | v3 (`schema_migration.py:41`) | Embedding BLOB; consolidated from the legacy `memory_vec` table in the same migration (`schema_migration.py:60-72`) |
+
+Supporting objects: `memories_fts` is `fts5(content, namespace, tier)` with
+`tokenize='porter unicode61'` (`db.py:54`) kept in sync by three triggers
+`memories_ai/ad/au` (`db.py:55-64`); legacy `'delete'`-command triggers on old
+DBs are dropped and recreated at startup (`schema_migration.py:153-204`).
+Index `idx_mem_ns_tier ON memories(namespace,tier,created_at)` (`db.py:67`).
+Connection pragmas (HDD-tuned): WAL, `synchronous=NORMAL`, temp_store=MEMORY,
+cache_size -8192, foreign_keys=ON, journal_size_limit 32 MiB, busy_timeout 5000
+(`db.py:9-17`); fresh DBs also get `auto_vacuum=FULL` before WAL (`db.py:20-33`).
+
+### Tier values & D5 policy
+
+Enum (`models.py:7-12`): `working`, `episodic`, `learned`, `core`, `procedural`.
+Server-side retain policy (F3/D5, `app.py:973-992`):
+
+- Client may explicitly set **`working`** or **`episodic`** — honored (`app.py:989-990`).
+- Client `core`/`procedural` requests are **ignored** (logged); they are reachable only via `kind` (`app.py:982-988`, `tiering.py:15-16`).
+- Client `learned` is **promotion-only**, never settable at retain (`app.py:978`).
+- No/ignored tier falls through to `identify_content_type(importance, kind, frequency)` (`app.py:992`, `tiering.py:9-23`): kind `core`/`procedural` pass through; `learned` needs importance>0.8 AND frequency>=3 (currently unreachable, see `frequency` row); everything else defaults to `episodic`.
+- The actually-stored tier is returned in the retain response (`app.py:1025,1047`).
+
+---
+
+## 2. Bookkeeping tables
+
+### `merge_suggestions` (v3; `schema_migration.py:49-59`)
+
+| Column | Type | Constraints | Added in |
+|---|---|---|---|
+| `id` | INTEGER | PRIMARY KEY AUTOINCREMENT | v3 |
+| `old_id` | TEXT | NOT NULL, REFERENCES memories(id) ON DELETE CASCADE | v3 |
+| `new_id` | TEXT | NOT NULL, REFERENCES memories(id) ON DELETE CASCADE | v3 |
+| `namespace` | TEXT | NOT NULL | v3 |
+| `similarity` | REAL | NOT NULL | v3 |
+| `status` | TEXT | NOT NULL DEFAULT `'pending'`, CHECK IN (`pending`,`merged`,`dismissed`) | v3 |
+| `created_at` | INTEGER | NOT NULL | v3 |
+| `kind` | TEXT | NOT NULL DEFAULT `'dup'`, CHECK IN (`dup`,`contradiction`) | v5 (`schema_migration.py:106-111`) |
+
+`UNIQUE(old_id, new_id)` (`schema_migration.py:57`); index on `(status, created_at)` (`schema_migration.py:59`).
+Lifecycle: the paced scan inserts `pending` rows (advisory only — nothing is
+auto-applied, D4, `admin_guide.md:163-165`); a merge flips the row to `merged`
+and sets `memories.superseded_by`; a human review can `dismiss`. Thresholds:
+cosine >= 0.97 same-namespace = `dup`; 0.85 <= cosine < 0.97 with both
+contents >= 40 chars and zero shared non-stopword FTS5/BM25 tokens =
+`contradiction` (`app.py:76,83-84`; `admin_guide.md:153-162`). The scan itself
+is out of scope here (see `_dedup_scan`, `app.py:505`).
+
+### `ann_index_pending` (v3; `schema_migration.py:45-48`)
+
+`id TEXT PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE, created_at INTEGER NOT NULL`.
+Every fresh insert is queued here (`app.py:1040-1044`); the maintenance loop
+drains it to backfill `memories.vec` (embed backfill; skipped rows for
+superseded/tombstoned memories, `app.py:435`). Tombstoned rows leave the ANN
+index on every resync (`app.py:294`).
+
+### `reflect_queue` (base + v2)
+
+Base (`db.py:71-78`): `id TEXT PK`, `namespace TEXT NOT NULL`, `goal TEXT`,
+`status TEXT CHECK IN ('pending','processing','done','failed') DEFAULT 'pending'`,
+`created_at`, `updated_at`; index `idx_reflect_status` (`db.py:79`).
+v2 adds `result TEXT`, `error TEXT`, `attempts INTEGER DEFAULT 0`
+(`schema_migration.py:6-8`) and creates `reflect_dead_letter` (`id INTEGER PK`,
+`job_id INTEGER REFERENCES reflect_queue(id)`, `error_message TEXT`,
+`attempt_count INTEGER`, `last_attempt_at INTEGER`, `schema_migration.py:9-12`).
+Both migrations verify their changes before bumping `user_version`
+(`schema_migration.py:13-22,73-77,90-94,112-115`).
+
+Also present but out of the record lifecycle: `entities`/`links` graph tables
+(`db.py:65-66`) and `migration_audit` (`db.py:84-91`).
+
+---
+
+## 3. Record lifecycle (text diagram)
+
+```
+client retain (POST /api/retain | /api/retain_batch)
+  -> never_persist check -> 422 "rejected", client drops        (app.py:948-953)
+  -> scrim redaction (secrets -> [REDACTED:<TYPE>]; no reject)  (app.py:959-966)
+  -> tier assignment (D5 policy above)                          (app.py:981-992)
+  -> exact-dedup: hash lookup per namespace among LIVE,
+     non-superseded rows -> 200 duplicate | else insert 201     (app.py:1004-1025)
+  -> (async) embed backfill via ann_index_pending               (app.py:1040-1044)
+  -> (async, paced) dedup/contradiction scan -> merge_suggestions (advisory only)
+                                                                (app.py:505,722)
+  -> recall / boot reads: tombstoned + superseded rows filtered (app.py:1124-1125,
+     1163-1166, 1247-1251); boot score = importance * decay_rate^(age_days/30),
+     decay_rate from heuristics_config.json, default 0.95       (app.py:99-111,1255-1261)
+  -> feedback: importance = clamp(importance + 0.05*score, 0, 1) (app.py:1273)
+  -> merge (POST merge): old row gets superseded_by = new id    (app.py:1317-1353)
+  -> tombstone (DELETE /api/memories/{id}): stamps deleted_at,  (app.py:1382-1426)
+     nothing purged; row + FTS entry survive for provenance
+  -> restore window: 90 days, POST /api/restore/{id} inside it  (tombstone_gc.py:21-22,
+     app.py:1455-1482; TOMBSTONE_MAX_AGE_S imported as single
+     source of truth, app.py:1455-1458)
+  -> nightly GC hard-delete of tombstones older than 90 days
+     (ark_memory.tombstone_gc via deploy/cron-nightly.sh, admin_guide.md:100-103)
+```
+
+---
+
+## 4. Glossary (written for a fresh agent with zero institutional knowledge)
+
+- **homepuff2** — The single LAN server that hosts the shared memory: a
+  systemd service (`ark-memory.service`) on an HDD running one SQLite WAL
+  database. One writer, many readers; all clients go through the REST API at
+  `192.168.68.75:8765`, never the file directly (`AGENTS.md`).
+- **harness** — A client-declared provenance label (`opencode`, `codex`,
+  `claude`, ...) recorded verbatim on retain (`models.py:27-30`). It is an
+  honest label only — authentication is the shared API key, not device-level
+  assurance (`admin_guide.md:107-109`).
+- **scrim** — The ingest redaction layer: secret patterns in retained content
+  are replaced with greppable `[REDACTED:<TYPE>]` tokens before hashing and
+  storage. Rejection is banned (it would poison the client spool); file paths
+  are deliberately not scrimmed at ingest (`app.py:959-962`).
+- **tombstone** — Soft delete: `DELETE /api/memories/{id}` stamps
+  `deleted_at` and purges nothing; the row is hidden from every read path but
+  restorable via `POST /api/restore/{id}` for 90 days, after which the nightly
+  GC hard-deletes it (`app.py:1382-1394`, `tombstone_gc.py:21-22`).
+- **spool** — The client-side retry queue at `~/.ark/spool.jsonl`
+  (`ARK_SPOOL_PATH` override), bounded to the newest 500 entries
+  (`_SPOOL_MAX = 500`, `hook.py:86`). Failed retains are appended; a later
+  success flushes the queue. **Plan-vs-code discrepancy:** the plan says the
+  spool flushes via `POST /api/retain_batch`, and the server endpoint plus the
+  documented client contract exist (`app.py:1067`, `admin_guide.md:115-128`:
+  drop only per-item `rejected`, re-send `error` items), but the shipped hook
+  flushes with single `POST /api/retain` calls (`hook.py:132-166`,
+  `_post_retain` at `hook.py:114-129`), and `_post_retain` treats **any**
+  non-2xx — including 422 `rejected`/`never_persist` — as a failure, so
+  rejected items currently stay in the spool instead of being dropped. The
+  batch wiring is not yet in `hook.py`.
+- **hook output cap ("10x280")** — The client-side injection budget in
+  `hook.py`: at most **10 memories** injected (`hook.py:236-237`,
+  `hook.py:376,393-395`), each capped at **280 chars** (`_clean_content`
+  returns `s[:280]`, `hook.py:212`). The `format_memories` filter chain
+  (`hook.py:215-246`): importance floor `< 0.4` skipped (`hook.py:222`),
+  raw file-path/noise rows skipped (`hook.py:226-227`), paths/SHA256/ssh-key
+  noise stripped from content (`hook.py:205-211`), exact-duplicate cleaned
+  content skipped (`hook.py:229-230,234`), cleaned length `< 15` chars
+  skipped (`hook.py:232`), stop at 10 entries (`hook.py:236-237`).
+- **EGM** — Not defined anywhere in the repo; it appears exactly once, in the
+  admin guide's scope-cut note ("Deliberately cut (EGM zoom-out): revision
+  history, undo, optimistic version guards", `admin_guide.md:105`). From usage
+  it is some project-scope/product-goal acronym the authors use to justify
+  feature cuts. **[verify]** — ask the maintainers; do not expand it.
+- **BM25 / FTS5** — The lexical search stack: `memories_fts` is an SQLite
+  FTS5 virtual table (porter + unicode61 tokenizers, `db.py:54`) over content/
+  namespace/tier, and recall ranks hits with BM25 (score surfaced in
+  `MemoryOut.score`, `models.py:78`).
+- **sqlite-vec / vec0** — The SQLite extension providing the `vec0` virtual
+  table used for embedding (semantic) search; bootstrapped at startup
+  (`app.py:802`), with `memories.vec` BLOBs as the storage and
+  `ann_index_pending` as the backfill queue (v3).
+- **WAL** — SQLite write-ahead logging (`PRAGMA journal_mode=WAL`,
+  `db.py:10`): writers append to a `-wal` sidecar so many readers work without
+  blocking the single writer. `auto_vacuum=FULL` must be set *before* WAL
+  because SQLite ignores it once WAL is active (`db.py:20-33,97-98`).
+- **dedup watermark** — A high-water mark of the last scanned `created_at` so
+  the paced near-dup scan only looks at rows newer than the last pass
+  (`_dedup_watermark`, `app.py:132,516-517,635`); reset on restart (`app.py:804`).
+- **importance** — Per-memory salience score 0.0-1.0 (`models.py:26`), set at
+  retain and nudged by thumbs feedback; it drives tier defaults, boot ranking,
+  and the hook's 0.4 injection floor.
+- **tier** — The lifecycle class of a memory (`working`/`episodic`/`learned`/
+  `core`/`procedural`); see section 1 for who may set what.
+- **namespace** — The scope key every memory belongs to (`world`, `coding`,
+  `music`, ..., `project:slug`); dedup, recall, and merge are all
+  namespace-scoped (`models.py:20`, `app.py:1018`, `app.py:1347`).
+
+---
+
+## 5. Compatibility note
+
+- **Additive-only migrations.** Every schema change since v2 only adds columns
+  or tables — v3 ("Additive only", `schema_migration.py:34`), v4 ("Additive
+  only", `schema_migration.py:83`), v5 adds one defaulted column whose default
+  satisfies its CHECK for all pre-existing rows (`schema_migration.py:97-111`).
+  Migrations run in one `BEGIN IMMEDIATE` transaction, are idempotent, and
+  verify their own changes before bumping `user_version`
+  (`schema_migration.py:126-150`).
+- **Pre-v3/v4/v5 DBs degrade gracefully.** Read and write paths probe
+  `PRAGMA table_info(memories)` and guard on column existence: dedup only
+  uses `hash_sha256`/`superseded_by`/`deleted_at` when present
+  (`app.py:1007-1016`), boot only filters `superseded_by`/`deleted_at` when
+  present (`app.py:1231-1251`), merge returns 409 on pre-v3 DBs
+  (`app.py:1325`). A pre-v4 DB keeps legacy hard-delete behavior until the
+  startup migration lands (`admin_guide.md:110-111`); a pre-v5 DB's suggestions
+  are all `dup`, which is factually correct (`schema_migration.py:100-104`).
+- **No renames, no drops of live data.** The only dropped object in any
+  migration is the verified-unused legacy `memory_vec` table, consolidated into
+  `memories.vec` inside the v3 transaction (`schema_migration.py:60-72`).
+
+### Plan-vs-code discrepancies found during verification
+
+1. **Spool flush transport:** plan says `POST /api/retain_batch`; shipped
+   `hook.py` still uses single `POST /api/retain` and keeps 422-rejected items
+   in the spool instead of dropping them (details in the *spool* glossary
+   entry). The server-side batch endpoint and its documented drop/resend
+   contract exist and are tested, but the hook is not wired to them.
+2. **`metadata` naming:** plan lists `metadata`; the column is `metadata_json`
+   (request field is `metadata`).
+3. **`frequency`:** exists (`db.py:45`) but is pinned to 1 at retain
+   (`app.py:971`), so it is inert — documented here rather than omitted.
+4. All other plan-listed fields (id, tier, namespace, agent, harness, kind,
+   content, importance, timestamps, deleted_at, superseded_by, vec) exist as
+   claimed; no invented fields were found, and none were missing.

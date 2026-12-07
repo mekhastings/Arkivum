@@ -8,17 +8,23 @@ Tasks:
   2. Rebuild memories_fts (keeps the FTS5 index compact).
   3. PRAGMA wal_checkpoint(TRUNCATE) so the WAL file does not grow unbounded.
   4. Report archival sweep candidates (advisory; effective-importance decay signal).
+  5. Probe distributed hook.py/skill.md against repo versions (drift check; advisory log lines).
 
 The 6h incremental_vacuum pacing lives in the server's asyncio loop
 (ark_memory/app.py); this script covers the nightly items only.
+
+Env vars (ARK_DB, ARK_MEMORY_URL) are read at process start -- cron runs a
+fresh process each night, so this is always correct there.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
 import sys
 import time
+import urllib.request
 
 DB_PATH = os.getenv("ARK_DB", "/srv/ark-memory/memory.db")
 
@@ -36,6 +42,17 @@ ARCHIVE_REPORT_LIMIT = 50
 # 'core' tier is manual-policy (heuristics promotion_thresholds.learned_to_core);
 # it is never an archival candidate.
 ARCHIVE_EXEMPT_TIERS = ("core",)
+
+# Phase 5 harness drift check: the server serves the distributed copies of
+# hook.py / SKILL.md at its root; they must stay byte-identical to the repo
+# sources. Base URL is bound at import from env (same pattern as DB_PATH;
+# cron runs fresh processes, so env is always current there).
+HARNESS_BASE_URL = os.getenv("ARK_MEMORY_URL", "http://192.168.68.75:8765")
+# (served) file -> repo source it must match
+HARNESS_FILES = {
+    "hook.py": os.path.join(REPO_ROOT, "ark_memory", "hook.py"),
+    "skill.md": os.path.join(REPO_ROOT, ".agents", "skills", "ark-memory", "SKILL.md"),
+}
 
 
 def _decay_rate() -> float:
@@ -88,6 +105,42 @@ def archive_candidates(db, decay_rate: float, now: float) -> list:
     return out[:ARCHIVE_REPORT_LIMIT]
 
 
+def harness_drift_report(base_url: str, timeout: float = 5.0) -> list:
+    """Probe each served harness file over HTTP and sha256-compare it against
+    the repo source it must match. Returns a list of human-readable mismatch
+    strings (empty list = all match). Every failure mode is captured INSIDE
+    the function and returned as a report string -- this must never raise,
+    so an unreachable server or a missing local file cannot kill the nightly
+    run."""
+    report = []
+    for name, repo_path in HARNESS_FILES.items():
+        try:
+            with urllib.request.urlopen(
+                base_url + "/" + name, timeout=timeout
+            ) as resp:
+                served = resp.read()
+        except Exception as exc:
+            report.append(f"probe failed for {name}: {exc}")
+            continue
+        if not os.path.exists(repo_path):
+            report.append(f"{name}: repo source missing at {repo_path}")
+            continue
+        try:
+            with open(repo_path, "rb") as f:
+                repo = f.read()
+        except Exception as exc:  # e.g. permissions/TOCTOU -- report, never raise
+            report.append(f"probe failed for {name}: repo read error: {exc}")
+            continue
+        served_sha = hashlib.sha256(served).hexdigest()
+        repo_sha = hashlib.sha256(repo).hexdigest()
+        if served_sha != repo_sha:
+            report.append(
+                f"{name}: served sha256 {served_sha} != repo {repo_sha} "
+                f"({len(served)} vs {len(repo)} bytes)"
+            )
+    return report
+
+
 def main() -> int:
     if not os.path.exists(DB_PATH):
         print(f"nightly_maintenance: DB not found at {DB_PATH}", file=sys.stderr)
@@ -123,6 +176,16 @@ def main() -> int:
                 print(f"  - {mid} ns={ns} tier={tier} imp={imp:.2f} age={age_days:.0f}d eff={eff:.3f}")
         else:
             print("archive sweep: no candidates")
+        try:
+            drift = harness_drift_report(HARNESS_BASE_URL)
+            if not drift:
+                print("harness drift: ok (hook.py, skill.md match repo)")
+            else:
+                print(f"harness drift: {len(drift)} issue(s):")
+                for line in drift:
+                    print(f"  - {line}")
+        except Exception as exc:  # belt-and-braces: probe must never kill the run
+            print(f"harness drift: probe error: {exc}")
         return 0
     finally:
         db.close()
