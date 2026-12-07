@@ -152,6 +152,81 @@ async def test_batch_carries_harness_and_explicit_tier(env_db):
 
 
 @pytest.mark.asyncio
+async def test_batch_accepts_exactly_100_items(env_db):
+    """L1: the upper bound is inclusive -- 100 items must succeed."""
+    items = [_item(f"batch boundary row {i} token-{i}") for i in range(100)]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.post("/api/retain_batch", json={"items": items})
+        assert r.status_code == 201
+        results = r.json()["results"]
+        assert len(results) == 100
+        assert all(x["status"] == "created" for x in results)
+
+
+@pytest.mark.asyncio
+async def test_batch_error_items_reported_not_persisted(env_db, monkeypatch):
+    """M1 contract pin: a disk-full-style fault surfaces as 201 with
+    per-item status "error" -- NOT a transport failure. Clients must
+    re-send error items (they were not persisted); the documented spool
+    contract drops only "rejected" items."""
+    import aiosqlite
+
+    real_connect = aiosqlite.connect
+    state = {"fail": 1}
+
+    def connect(*a, **k):
+        conn = real_connect(*a, **k)
+        orig_execute = conn.execute
+
+        async def execute(sql, *args, **kw):
+            if (state["fail"] > 0
+                    and sql.lstrip().upper().startswith("INSERT INTO MEMORIES")):
+                state["fail"] -= 1
+                raise aiosqlite.OperationalError("database or disk is full")
+            return await orig_execute(sql, *args, **kw)
+
+        conn.execute = execute
+        return conn
+
+    monkeypatch.setattr(aiosqlite, "connect", connect)
+    items = [_item(f"batch fault contract row {i}") for i in range(3)]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.post("/api/retain_batch", json={"items": items})
+    assert r.status_code == 201
+    results = r.json()["results"]
+    statuses = [x["status"] for x in results]
+    assert statuses.count("error") == 1
+    assert statuses.count("created") == 2
+    errored = next(x for x in results if x["status"] == "error")
+    assert "disk is full" in errored["error"]
+    # the failed item stored nothing; the two healthy items committed
+    import os, sqlite3
+    conn = sqlite3.connect(os.environ["ARK_DB"])
+    n = conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+    conn.close()
+    assert n == 2
+
+
+@pytest.mark.asyncio
+async def test_batch_re_retain_of_tombstoned_content_inserts_fresh(env_db):
+    """L3: tombstoned rows must not block a re-retain inside a batch --
+    the fresh insert wins by hash only among LIVE rows (Phase 2 semantics
+    through the batch path)."""
+    await _make_migrated_db(env_db)  # needs deleted_at (v4)
+    content = "batch tombstone interplay row shared"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        first = await ac.post("/api/retain", json=_item(content))
+        assert first.status_code == 201
+        mid = first.json()["id"]
+        assert (await ac.delete(f"/api/memories/{mid}")).status_code == 200
+
+        r = await ac.post("/api/retain_batch", json={"items": [_item(content)]})
+        res = r.json()["results"][0]
+        assert res["status"] == "created"
+        assert res["id"] != mid  # fresh row, not a resurrection
+
+
+@pytest.mark.asyncio
 async def test_single_retain_shape_unchanged(env_db):
     """Contract gate: the refactor into _retain_one must not change the single
     endpoint's legacy shapes (201 created / 200 duplicate / 422 never_persist).
