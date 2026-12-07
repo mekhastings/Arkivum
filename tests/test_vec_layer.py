@@ -169,6 +169,22 @@ async def test_vec_needs_resync_detects_and_clears_drift(vec_db):
 
 
 @pytest.mark.unit
+async def test_export_serializes_with_vec_column(vec_env_db):
+    """Review P1 (confirmed live 2026-12-07): on migrated DBs the vec BLOB
+    made SELECT * /export 500 (json.dumps cannot serialize bytes). The
+    explicit column list must exclude vec -- index state, not content."""
+    await _seed_vec_db(vec_env_db, "exp1", 2)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/export", params={"format": "json"})
+        assert r.status_code == 200
+        rows = r.json()
+        assert any(x["id"] == "exp1" for x in rows)
+        assert all("vec" not in x for x in rows)
+        r2 = await ac.get("/export", params={"format": "md"})
+        assert r2.status_code == 200
+
+
+@pytest.mark.unit
 async def test_reindex_resyncs_on_drift(vec_env_db):
     """Live state 2026-12-07: backfill wrote memories.vec but the resync kept
     failing, leaving vec0 empty. reindex used to rebuild only when it wrote
@@ -199,7 +215,11 @@ async def test_delete_purges_vec0_row_when_index_exists(vec_env_db):
     500'd on the vec0 cleanup -- _table_exists sees the table in
     sqlite_master, but the DELETE needs the extension loaded on the SAME
     connection ("no such module: vec0"). The ASGI request connection here is
-    exactly that: get_db never loads the extension."""
+    exactly that: get_db never loads the extension.
+
+    Phase 2: DELETE is a soft delete -- the memories row survives as a
+    tombstone (deleted_at stamped), but the vec0 entry must STILL be purged
+    immediately (belt-and-braces ANN tombstone exclusion)."""
     await _seed_vec_db(vec_env_db, "vdel1", 4)
     db = await aiosqlite.connect(vec_env_db)
     try:
@@ -213,8 +233,10 @@ async def test_delete_purges_vec0_row_when_index_exists(vec_env_db):
         assert r.json() == {"status": "deleted", "id": "vdel1"}
     db = await aiosqlite.connect(vec_env_db)
     try:
-        cur = await db.execute("SELECT COUNT(*) FROM memories")
-        assert (await cur.fetchone())[0] == 0
+        # Row survives the soft delete, stamped with deleted_at.
+        cur = await db.execute("SELECT deleted_at FROM memories WHERE id = 'vdel1'")
+        row = await cur.fetchone()
+        assert row is not None and row[0] is not None
         assert await _ensure_vec_table(db)  # extension load for the vec0 count
         cur = await db.execute(f"SELECT COUNT(*) FROM {_VEC_TABLE}")
         assert (await cur.fetchone())[0] == 0

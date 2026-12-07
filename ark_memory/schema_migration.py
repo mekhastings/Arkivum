@@ -77,9 +77,27 @@ def _migrate_v3(cur):
             raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
 
 
+def _migrate_v4(cur):
+    """user_version 3 -> 4: Phase 2 provenance-lite & rollback.
+
+    Additive only: deleted_at (soft-delete tombstone; NULL = live) and
+    harness (client-declared provenance label, recorded verbatim). No data
+    movement; every read path treats a missing column as "no tombstones".
+    """
+    _guarded_add_column(cur, "memories", "deleted_at", "INTEGER")
+    _guarded_add_column(cur, "memories", "harness", "TEXT")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_memories_deleted ON memories(deleted_at)")
+    # Verify before bumping version.
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(memories)").fetchall()]
+    for col in ("deleted_at", "harness"):
+        if col not in col_check:
+            raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
+
+
 _MIGRATIONS = {
     2: _migrate_v2,
     3: _migrate_v3,
+    4: _migrate_v4,
 }
 
 

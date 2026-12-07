@@ -95,6 +95,11 @@ def process_pending_jobs():
             ids_to_claim
         ).fetchall()]
 
+        # Phase 2: tombstoned memories must not flow into LLM prompts or the
+        # persisted reflect result (guarded: pre-v4 DBs lack the column).
+        cur.execute("PRAGMA table_info(memories)")
+        _del = " AND deleted_at IS NULL" if "deleted_at" in [r[1] for r in cur.fetchall()] else ""
+
         # Filter candidates to only those we actually claimed
         claimed_set = set(claimed_ids)
         for job_id, goal, namespace in candidates:
@@ -108,12 +113,12 @@ def process_pending_jobs():
                     # Fetch related memories scoped to the job's namespace
                     if namespace:
                         memories = cur.execute(
-                            "SELECT content FROM memories WHERE namespace=? AND tier='episodic' ORDER BY created_at DESC LIMIT 10",
+                            f"SELECT content FROM memories WHERE namespace=? AND tier='episodic'{_del} ORDER BY created_at DESC LIMIT 10",
                             (namespace,)
                         ).fetchall()
                     else:
                         memories = cur.execute(
-                            "SELECT content FROM memories WHERE tier='episodic' ORDER BY created_at DESC LIMIT 10"
+                            f"SELECT content FROM memories WHERE tier='episodic'{_del} ORDER BY created_at DESC LIMIT 10"
                         ).fetchall()
 
                     memory_list = "\n".join([m[0] for m in memories]) if memories else "No recent episodic memories."
