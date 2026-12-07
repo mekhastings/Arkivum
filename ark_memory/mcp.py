@@ -24,6 +24,7 @@ import aiosqlite
 from .db import HDD_PRAGMAS, SCHEMA, new_id, now_ts
 # Phase 3: shared namespace resolution (.ark-project upward walk > ARK_PROJECT > world)
 from .util import content_hash, resolve_namespace
+from .redaction import scrim_content
 
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
 def _sanitize_fts_query(q: str) -> str:
@@ -131,6 +132,12 @@ def create_mcp_server() -> "MCPServer":
             })
             return json.dumps(out)
         # direct DB
+        # Phase 1 parity: never_persist refusal + secret scrim BEFORE the
+        # dedup hash, mirroring /api/retain (this path runs on the writer
+        # host and in embedded /mcp mode -- it must not store cleartext).
+        if isinstance(metadata, dict) and metadata.get("never_persist") is True:
+            return json.dumps({"error": "never_persist=true: memory refused; nothing stored. Client must drop it locally."})
+        content, redacted_types = scrim_content(content)
         db = await _db_execute("")
         try:
             mid = new_id()
@@ -150,7 +157,7 @@ def create_mcp_server() -> "MCPServer":
                 )
                 dup = await cur_d.fetchone()
                 if dup is not None:
-                    return json.dumps({"id": dup["id"], "duplicate": True})
+                    return json.dumps({"id": dup["id"], "duplicate": True, "redacted": bool(redacted_types)})
             cols = "id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds"
             vals: list = [mid, tier, namespace, agent, kind, content, meta, importance, ts, ts, ttl_seconds]
             if "hash_sha256" in mem_cols:
@@ -166,7 +173,7 @@ def create_mcp_server() -> "MCPServer":
             if await cur_t.fetchone():
                 await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))
             await db.commit()
-            return json.dumps({"id": mid, "duplicate": False})
+            return json.dumps({"id": mid, "duplicate": False, "redacted": bool(redacted_types)})
         finally:
             await db.close()
 
