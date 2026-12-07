@@ -151,8 +151,10 @@ def create_mcp_server() -> "MCPServer":
             h = content_hash(content)
             if "hash_sha256" in mem_cols:
                 sup_col = " AND superseded_by IS NULL" if "superseded_by" in mem_cols else ""
+                # Phase 2 parity: tombstoned rows do not block a re-retain.
+                del_col = " AND deleted_at IS NULL" if "deleted_at" in mem_cols else ""
                 cur_d = await db.execute(
-                    f"SELECT id FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col} LIMIT 1",
+                    f"SELECT id FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col}{del_col} LIMIT 1",
                     (h, namespace),
                 )
                 dup = await cur_d.fetchone()
@@ -208,6 +210,11 @@ def create_mcp_server() -> "MCPServer":
                 params.append(tier)
             sql += " AND (m.ttl_seconds IS NULL OR m.created_at + m.ttl_seconds > ?)"
             params.append(now_ts())
+            # Phase 2: tombstoned rows never surface on the direct path either
+            # (guarded: raw-SCHEMA/pre-v4 DBs lack the column).
+            cur_c = await db.execute("PRAGMA table_info(memories)")
+            if "deleted_at" in [r[1] for r in await cur_c.fetchall()]:
+                sql += " AND m.deleted_at IS NULL"
             sql += " ORDER BY rank LIMIT ?"
             params.append(limit)
             cur = await db.execute(sql, params)
@@ -232,9 +239,15 @@ def create_mcp_server() -> "MCPServer":
         # direct DB (homepuff2): busy_timeout-guarded single UPDATE, same clamp as server
         db = await _db_execute("")
         try:
-            cur = await db.execute("SELECT importance FROM memories WHERE id = ?", (memory_id,))
+            cur_c = await db.execute("PRAGMA table_info(memories)")
+            _del = (" AND deleted_at IS NULL"
+                    if "deleted_at" in [r[1] for r in await cur_c.fetchall()] else "")
+            cur = await db.execute(
+                f"SELECT importance FROM memories WHERE id = ?{_del}", (memory_id,)
+            )
             row = await cur.fetchone()
             if row is None:
+                # tombstoned rows behave as absent (REST parity: 404).
                 return json.dumps({"error": "memory not found", "memory_id": memory_id})
             imp = row["importance"] if row["importance"] is not None else 0.5
             new_imp = max(0.0, min(1.0, imp + 0.05 * score))
@@ -266,12 +279,19 @@ def create_mcp_server() -> "MCPServer":
                 # self-merge would set superseded_by = own id, hiding the
                 # memory from recall; same guard as POST /api/merge.
                 return json.dumps({"error": "old_id and new_id must differ"})
+            del_col = ", deleted_at" if "deleted_at" in cols else ""
             cur = await db.execute(
-                "SELECT id, namespace, superseded_by FROM memories WHERE id IN (?, ?)",
+                f"SELECT id, namespace, superseded_by{del_col} FROM memories WHERE id IN (?, ?)",
                 (old_id, new_id),
             )
             rows = {r["id"]: r for r in await cur.fetchall()}
             if old_id not in rows or new_id not in rows:
+                return json.dumps({"error": "memory not found"})
+            if del_col and (rows[old_id]["deleted_at"] is not None
+                            or rows[new_id]["deleted_at"] is not None):
+                # Phase 2: tombstoned ids behave as absent. Merging with a
+                # tombstoned canonical would hide the old row from every read
+                # path with no undo (recall excludes superseded rows).
                 return json.dumps({"error": "memory not found"})
             if rows[old_id]["namespace"] != rows[new_id]["namespace"]:
                 return json.dumps({"error": "cross-namespace merge refused"})
@@ -307,17 +327,35 @@ def create_mcp_server() -> "MCPServer":
             return json.dumps(out, ensure_ascii=False)
         db = await _db_execute("")
         try:
-            cur = await db.execute("SELECT id FROM entities WHERE id = ?", (center,))
+            # Phase 2 parity with REST /api/graph/ego: tombstoned memories are
+            # absent -- so is an entity whose source memory is tombstoned
+            # (center check below + the node filter in the window query).
+            cur_c = await db.execute("PRAGMA table_info(memories)")
+            _has_del = "deleted_at" in [r[1] for r in await cur_c.fetchall()]
+            center_sql = "SELECT 1 FROM entities WHERE id = ?"
+            if _has_del:
+                center_sql += (
+                    " AND (memory_id IS NULL OR NOT EXISTS "
+                    "(SELECT 1 FROM memories m WHERE m.id = entities.memory_id "
+                    "AND m.deleted_at IS NOT NULL))"
+                )
+            cur = await db.execute(center_sql, (center,))
             if not await cur.fetchone():
                 return json.dumps({"error": "center not found", "center": center})
             ns_filter = " AND e.namespace = ? " if namespace else ""
+            tomb_filter = (
+                " AND (e.memory_id IS NULL OR NOT EXISTS "
+                "(SELECT 1 FROM memories m WHERE m.id = e.memory_id "
+                "AND m.deleted_at IS NOT NULL))"
+                if _has_del else ""
+            )
             sql = f"""
             WITH RECURSIVE bfs(node, depth, best_weight) AS (
               SELECT ?, 0, 9999.0 UNION
               SELECT l.dst, bfs.depth+1, MIN(bfs.best_weight, l.weight) FROM bfs JOIN links l ON l.src = bfs.node WHERE bfs.depth < ? AND l.weight >= ?
               UNION SELECT l.src, bfs.depth+1, MIN(bfs.best_weight, l.weight) FROM bfs JOIN links l ON l.dst = bfs.node WHERE bfs.depth < ? AND l.weight >= ?
             ), distinct_nodes AS (SELECT node AS id, MIN(depth) as depth, MAX(best_weight) as best_weight FROM bfs GROUP BY node)
-            SELECT e.id, e.label, e.type, e.namespace, dn.depth, dn.best_weight FROM distinct_nodes dn JOIN entities e ON e.id = dn.id WHERE 1=1 {ns_filter} ORDER BY dn.depth ASC, dn.best_weight DESC LIMIT ?
+            SELECT e.id, e.label, e.type, e.namespace, dn.depth, dn.best_weight FROM distinct_nodes dn JOIN entities e ON e.id = dn.id WHERE 1=1 {ns_filter}{tomb_filter} ORDER BY dn.depth ASC, dn.best_weight DESC LIMIT ?
             """
             params = [center, hops, min_weight, hops, min_weight]
             if namespace: params.append(namespace)
@@ -363,7 +401,10 @@ def create_mcp_server() -> "MCPServer":
                 return json.dumps({"status": "proxy_error", "error": str(e)})
         db = await _db_execute("")
         try:
-            cur = await db.execute("SELECT COUNT(*) as c FROM memories")
+            cur_c = await db.execute("PRAGMA table_info(memories)")
+            _w = (" WHERE deleted_at IS NULL"
+                  if "deleted_at" in [r[1] for r in await cur_c.fetchall()] else "")
+            cur = await db.execute(f"SELECT COUNT(*) as c FROM memories{_w}")
             c = (await cur.fetchone())["c"]
             return json.dumps({"status": "ok", "version": "0.1.0", "memories": c, "mode": "direct"})
         finally:
@@ -395,10 +436,22 @@ def create_mcp_server() -> "MCPServer":
                 return json.dumps({"error": str(e)})
         db = await _db_execute("")
         try:
-            sql = "SELECT * FROM memories"
+            # Phase 2: dump LIVE rows only (mirrors /export's tombstone filter)
+            # with an explicit column list -- SELECT * would drag the vec BLOB
+            # into json.dumps (bytes are not serializable; same class as the
+            # /export P1 fix).
+            cur_c = await db.execute("PRAGMA table_info(memories)")
+            _mem_cols = [r[1] for r in await cur_c.fetchall()]
+            where = []
+            if "deleted_at" in _mem_cols:
+                where.append("deleted_at IS NULL")
+            if namespace:
+                where.append("namespace = ?")
+            sql = "SELECT " + ", ".join(c for c in _mem_cols if c != "vec") + " FROM memories"
+            if where:
+                sql += " WHERE " + " AND ".join(where)
             params = []
             if namespace:
-                sql += " WHERE namespace = ?"
                 params.append(namespace)
             sql += " ORDER BY created_at DESC LIMIT ?"
             params.append(limit)
