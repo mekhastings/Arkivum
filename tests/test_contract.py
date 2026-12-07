@@ -37,6 +37,26 @@ async def test_api_key_gating():
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_export_requires_api_key_healthz_stays_open():
+    """F1 regression gate: /export (full memory snapshot) must 401 without a
+    key; /healthz stays open (liveness only, exposes no data)."""
+    import os
+    os.environ["ARK_API_KEY"] = "test-key"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+            r0 = await ac.get("/healthz")
+            assert r0.status_code == 200
+            r = await ac.get("/export")
+            assert r.status_code == 401
+            r2 = await ac.get("/export", headers={"X-API-Key": "test-key"})
+            assert r2.status_code == 200
+            assert isinstance(r2.json(), list)  # legacy json list shape preserved
+    finally:
+        os.environ.pop("ARK_API_KEY", None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_stats_endpoint():
     import os
     os.environ["ARK_API_KEY"] = "test-key"

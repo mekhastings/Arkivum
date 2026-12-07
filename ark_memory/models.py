@@ -13,7 +13,10 @@ class Tier(str, Enum):
 
 
 class RetainRequest(BaseModel):
-    tier: Tier = Tier.episodic
+    # None = client did not specify a tier -> server policy decides.
+    # Explicit working/episodic is honored; core/procedural/learned are
+    # server-gated (kind / promotion) and logged+ignored -- see app.py retain (F3/D5).
+    tier: Optional[Tier] = None
     namespace: str = Field(pattern=r"^[a-z0-9:_\-\.]+$", description="world|coding|music|art|visual-media|planning|project:slug")
     content: str = Field(min_length=1, max_length=10000)
     kind: str = Field(default="fact", max_length=32)
