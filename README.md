@@ -217,6 +217,7 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 | Method | Path | Description |
 |--------|------|-------------|
 | `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance,harness}` -> `{id,duplicate,tier,redacted}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Secrets are scrirmed to `[REDACTED:<TYPE>]` before storage; `metadata.never_persist=true` -> 422, nothing stored. `harness` is an optional client-declared provenance label, recorded verbatim. |
+| `POST` | `/api/retain_batch` | `{"items":[RetainRequest,...]}` (1-100 items) -> `{"results":[{index,status,id?,duplicate?,tier?,redacted?,detail?|error?},...]}`. Same pipeline as `/api/retain` per item (scrim, tier policy, dedup incl. within-batch, entities, embedding queue); ONE commit for the whole batch; `never_persist`/failed items are reported per-item (`rejected`/`error`) and never fail the rest. Serves hook spool flush as one request (Phase 3, gate PASS -> Branch A). |
 | `DELETE` | `/api/memories/{id}` | Soft delete (tombstone): hidden from recall/boot/graph-ego/export, restorable within 90 days; nightly GC hard-deletes expired tombstones. |
 | `POST` | `/api/restore/{id}` | Clear the tombstone inside the 90-day window; unknown/live/expired -> 404. |
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |

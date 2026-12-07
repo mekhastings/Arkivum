@@ -108,6 +108,28 @@ the original stays restorable.
 - **Pre-migration DBs** (no `deleted_at` column) keep the legacy hard-delete
   behavior; the column arrives with the user_version=4 migration at startup.
 
+## Batch writes & the concurrency gate (Phase 3)
+
+- **`POST /api/retain_batch`** flushes a spool as one request:
+  `{"items": [RetainRequest, ...]}` (1-100 items). Every item runs the
+  identical single-retain pipeline (scrim, tier policy, exact-dedup --
+  including duplicates *within* the same batch -- entities, embedding queue),
+  and the whole batch commits **once**, so a crash mid-batch leaves nothing
+  partial. The response is `201 {"results": [{index, status, ...}, ...]}`;
+  per-item `status` is one of `created` / `duplicate` / `rejected`
+  (`never_persist`) / `error`. A poison item never fails its batch neighbors.
+  Client contract for spool flush: drop items reported `rejected`, retry the
+  whole batch on transport failure (dedup makes retries idempotent).
+- **Concurrency gate (D1):** `tests/concurrency_stress_test.py` is a
+  one-shot harness (not part of pytest) driving the real app through
+  `get_db` (production pragmas) with HDD-class commit latency injected,
+  plus kill-mid-write and disk-full fault scenarios. It passed all checks on
+  2026-12-07 (archived decision artifact:
+  `docs/stress-gate-phase3-20261207.log`), so plan Branch A shipped:
+  `retain_batch` only, no durable queue. Re-run with
+  `python tests/concurrency_stress_test.py [--agents 8] [--ops 30]
+  [--latency-ms 5] [--skip S2,S3]`; exit code 0 = gate PASS.
+
 ## Feedback dedup (F6)
 
 `POST /api/feedback` dedups re-votes via an in-memory
