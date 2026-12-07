@@ -20,6 +20,7 @@ from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
 from .models import FeedbackRequest, MergeRequest, RetainRequest, Tier
 from .schema_migration import apply_schema_migration, repair_legacy_fts_triggers
 from .util import content_hash
+from .redaction import scrim_content
 from ark_memory.tiering import identify_content_type, get_tier_transition
 
 # --- sanitization for FTS5 ---
@@ -798,10 +799,31 @@ async def get_skill():
 
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])
 async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    # Phase 1 step 3: never_persist marker. Client declares the memory is
+    # ephemeral and must never hit durable storage. Server honors it with an
+    # explicit 422 (NOT retryable-5xx: the hook spool retries 4xx forever,
+    # so this is terminal for the row by design -- client must drop it).
+    # NOTE: client-side surfaces (~/.ark/spool.jsonl, harness session logs)
+    # are outside server control and documented as such in the admin guide.
+    if isinstance(req.metadata, dict) and req.metadata.get("never_persist") is True:
+        raise HTTPException(
+            status_code=422,
+            detail="never_persist=true: memory refused; nothing stored. "
+                   "Client must drop it locally (it is not queued, spooled, or retried server-side).",
+        )
+
     # Logic to determine tier based on content and importance
     importance = req.importance
     kind = req.kind
-    content = req.content
+
+    # Phase 1 step 2+4: secret-scrim pass BEFORE the dedup hash, so dedup
+    # operates on the stored (scrirmed) text. Rejection is banned (D3:
+    # spool poison-loop); matches become greppable [REDACTED:<TYPE>] tokens.
+    # Paths are deliberately NOT scrimmed at ingest (plan decision).
+    content, redacted_types = scrim_content(req.content)
+    redacted = bool(redacted_types)
+    if redacted:
+        logging.info("retain: scrimed secrets %s namespace=%s", ",".join(redacted_types), req.namespace)
 
     # Frequency is not tracked yet (Phase 4 wires real cross-context frequency),
     # so the identify_content_type learned branch (importance>0.8 AND
@@ -839,9 +861,9 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     # inserts and returns 201. The hash_sha256 column exists after the
     # user_version=3 migration (applied at server startup); guarded so
     # pre-migration DBs and tests on raw SCHEMA still accept writes.
-    h = content_hash(req.content)
+    h = content_hash(content)
     cols = "id,tier,namespace,agent,kind,content,metadata_json,importance,created_at,updated_at,ttl_seconds"
-    vals: list = [mid, target_tier, req.namespace, req.agent, req.kind, req.content, meta, req.importance, ts, ts, req.ttl_seconds]
+    vals: list = [mid, target_tier, req.namespace, req.agent, kind, content, meta, importance, ts, ts, req.ttl_seconds]
     cur_cols = await db.execute("PRAGMA table_info(memories)")
     mem_cols = [r[1] for r in await cur_cols.fetchall()]
     if "hash_sha256" in mem_cols:
@@ -854,13 +876,14 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
         )
         dup = await cur_d.fetchone()
         if dup is not None:
-            # additive "tier": the tier actually stored on the existing row.
-            return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True, "tier": dup["tier"]})
+            # additive "tier"/"redacted": stored tier of the existing row and
+            # whether THIS request carried scrimmable secrets.
+            return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True, "tier": dup["tier"], "redacted": redacted})
     placeholders = ",".join("?" for _ in vals)
     await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
-    # naive entity extraction for v1: hashtags and @mentions
+    # naive entity extraction for v1: hashtags and @mentions (scrirmed text)
     entities = []
-    for m in re.findall(r"@(\w+)", req.content):
+    for m in re.findall(r"@(\w+)", content):
         eid = f"{req.namespace}:{m.lower()}"
         entities.append((eid, m, "mention", req.namespace, mid))
     # insert entities ignore
@@ -877,8 +900,9 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     # write path -- fire-and-forget event set).
     if _maintenance_wake is not None:
         _maintenance_wake.set()
-    # additive "tier": the tier actually stored (legacy {id, duplicate} shape preserved).
-    return JSONResponse(status_code=201, content={"id": mid, "duplicate": False, "tier": target_tier})
+    # additive "tier"/"redacted": stored tier and whether secrets were scrirmed
+    # (legacy {id, duplicate} shape preserved).
+    return JSONResponse(status_code=201, content={"id": mid, "duplicate": False, "tier": target_tier, "redacted": redacted})
 
 
 @app.get("/api/recall", dependencies=[Depends(require_api_key)])
