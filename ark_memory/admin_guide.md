@@ -118,8 +118,12 @@ the original stays restorable.
   partial. The response is `201 {"results": [{index, status, ...}, ...]}`;
   per-item `status` is one of `created` / `duplicate` / `rejected`
   (`never_persist`) / `error`. A poison item never fails its batch neighbors.
-  Client contract for spool flush: drop items reported `rejected`, retry the
-  whole batch on transport failure (dedup makes retries idempotent).
+  Client contract for spool flush: drop **only** items reported `rejected`
+  (`never_persist`). Items reported `error` were NOT persisted (e.g.
+  disk-full) and must be re-sent in the next flush -- a 201 carrying
+  per-item `error` statuses is not a transport failure, so a retry loop
+  keyed on HTTP status alone would silently lose them. Retries are
+  idempotent via exact-dedup.
 - **Concurrency gate (D1):** `tests/concurrency_stress_test.py` is a
   one-shot harness (not part of pytest) driving the real app through
   `get_db` (production pragmas) with HDD-class commit latency injected,
@@ -129,6 +133,12 @@ the original stays restorable.
   `retain_batch` only, no durable queue. Re-run with
   `python tests/concurrency_stress_test.py [--agents 8] [--ops 30]
   [--latency-ms 5] [--skip S2,S3]`; exit code 0 = gate PASS.
+  The harness DB is built through the production migration path (dedup,
+  tombstone/superseded filters and the importance-weighted recall ordering
+  all execute under load). Fidelity limits, recorded so the decision
+  artifact is not over-read: recall's embedder/ANN branch stays dark (no
+  embedder service in the replica), and no scenario races a 100-item batch
+  against single writers -- add that as an S4 before any future re-gate.
 
 ## Feedback dedup (F6)
 
