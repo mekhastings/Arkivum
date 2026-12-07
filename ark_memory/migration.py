@@ -122,9 +122,14 @@ async def run_batch_migrations(db_path: str, namespaces: List[str], dry_run: boo
         namespaces = ["*"] # Default to all if list is empty? Or handle as error. 
         # For now, let's assume the user provides at least one namespace string.
 
-    async with await init_db(db_path) as db:
+    # NOTE: `async with await init_db(...)` (the previous form) awaits the
+    # connection AND re-enters __aenter__, which restarts the aiosqlite worker
+    # thread ("threads can only be started once") -- the module crashed on
+    # every invocation. Plain await + finally-close is the correct shape.
+    db = await init_db(db_path)
+    try:
         logger.info(f"Starting migrations | Dry-run: {dry_run} | Target Namespaces: {namespaces}")
-        
+
         for ns in namespaces:
             if ns == "*":
                 # Fetch all unique namespaces from the database
@@ -136,7 +141,7 @@ async def run_batch_migrations(db_path: str, namespaces: List[str], dry_run: boo
 
             for current_ns in ns_list:
                 logger.info(f"--- Processing Namespace: {current_ns} ---")
-                
+
                 # 1. Working -> Episodic (Contextual Archiving)
                 count = await migrate_working_to_episodic(db, current_ns, dry_run)
                 print(f"Moved {count} items from Working to Episodic.")
@@ -149,6 +154,8 @@ async def run_batch_migrations(db_path: str, namespaces: List[str], dry_run: boo
                     print("No items met promotion criteria for Heuristic A.")
 
         logger.info("Migration batch complete.")
+    finally:
+        await db.close()
 
 if __name__ == "__main__":
     import sys
