@@ -44,19 +44,19 @@ python ark_hook.py --prompt "hello"
 
 The repo ships `ark_memory/mcp.py` with 6 tools: `remember`, `recall` (targeted `AND`), `graph_ego`, `reflect`, `status`, `boot`. Mixture: direct DB on `memory-server`, HTTP proxy elsewhere.
 
-**For opencode** (`opencode.jsonc`):
+**For opencode** (`opencode.jsonc`; V2 nests servers under `mcp.servers`):
 ```json
 "mcp": {
-  "ark-memory-local": {
-    "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"/path/to/Arkivum"},
-    "enabled": true
-  },
-  "ark-memory-remote": {
-    "type": "remote",
-    "url": "http://127.0.0.1:8765/mcp",
-    "enabled": true
+  "servers": {
+    "ark-memory-local": {
+      "type": "local",
+      "command": ["python","-m","ark_memory.mcp"],
+      "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"/path/to/Arkivum"}
+    },
+    "ark-memory-remote": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8765/mcp"
+    }
   }
 }
 ```
