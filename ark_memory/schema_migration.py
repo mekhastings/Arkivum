@@ -108,3 +108,57 @@ def apply_schema_migration(db_path):
         raise RuntimeError(f"Schema migration failed: {e}")
     finally:
         conn.close()
+
+
+# Legacy FTS5 triggers (pre-8af95fb) used the 'delete' special-command syntax:
+#   INSERT INTO memories_fts(memories_fts, rowid, content) VALUES('delete', ...)
+# That command raises "SQL logic error" on current SQLite builds for ANY
+# invocation (verified on 3.45.x and newer, even with exact content match),
+# so every UPDATE/DELETE against memories -- vec backfill, merge supersession,
+# the delete API -- failed on databases created before the syntax fix. The
+# replacement triggers use plain DELETE statements, but
+# CREATE TRIGGER IF NOT EXISTS never replaces an existing trigger, so old
+# databases keep the broken ones forever unless something drops them.
+_LEGACY_FTS_TRIGGER_MARKER = "VALUES('delete'"
+_FTS_TRIGGER_NAMES = ("memories_ai", "memories_ad", "memories_au")
+
+
+def repair_legacy_fts_triggers(db_path) -> list:
+    """Drop and recreate legacy 'delete'-command FTS triggers. Idempotent;
+    safe to run on every startup. Returns the names of repaired triggers
+    (empty when the database is already correct)."""
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        cur = conn.cursor()
+        repaired = []
+        for name in _FTS_TRIGGER_NAMES:
+            cur.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+                (name,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                continue  # absent: SCHEMA creates the correct version
+            if _LEGACY_FTS_TRIGGER_MARKER in (row[0] or ""):
+                cur.execute(f"DROP TRIGGER IF EXISTS {name}")
+                repaired.append(name)
+        if not repaired:
+            return repaired
+        # Recreate immediately from the canonical SCHEMA (every statement is
+        # IF NOT EXISTS, so re-running it wholesale is safe) instead of
+        # waiting for the next request's get_db to re-apply it.
+        from .db import SCHEMA
+
+        cur.executescript(SCHEMA)
+        for name in repaired:
+            cur.execute(
+                "SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",
+                (name,),
+            )
+            row = cur.fetchone()
+            if row is None or _LEGACY_FTS_TRIGGER_MARKER in (row[0] or ""):
+                raise RuntimeError(f"FTS trigger repair failed for {name}")
+        return repaired
+    finally:
+        conn.close()
