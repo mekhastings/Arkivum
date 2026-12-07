@@ -1,5 +1,5 @@
 from enum import Enum
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,14 @@ class RetainRequest(BaseModel):
     # claude|custom...), recorded verbatim. Honest label only -- identity is
     # the shared API key, not device-level assurance.
     harness: Optional[str] = Field(default=None, max_length=64)
+
+
+class RetainBatchRequest(BaseModel):
+    # Phase 3 (Branch A, gate PASS 2026-12-07): serves the hook spool flush as
+    # one request. Bounded: never unbounded write amplification (same
+    # philosophy as the Branch B overflow rule -- the batch cap makes that
+    # branch moot on this workload).
+    items: List[RetainRequest] = Field(min_length=1, max_length=100)
 
 
 class FeedbackRequest(BaseModel):

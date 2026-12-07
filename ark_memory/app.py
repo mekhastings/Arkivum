@@ -17,7 +17,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
-from .models import FeedbackRequest, MergeRequest, RetainRequest, Tier
+from .models import FeedbackRequest, MergeRequest, RetainBatchRequest, RetainRequest, Tier
 from .schema_migration import apply_schema_migration, repair_legacy_fts_triggers
 from .util import content_hash
 from .redaction import scrim_content
@@ -828,8 +828,16 @@ async def get_skill():
     raise HTTPException(status_code=404, detail="skill not found")
 
 
-@app.post("/api/retain", dependencies=[Depends(require_api_key)])
-async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
+    """Phase 3: retain pipeline core, shared by /api/retain and
+    /api/retain_batch so batch items run the exact same scrim / tier-policy /
+    dedup / entity / pending-queue logic as singles.
+
+    Returns (status_code, result) and does NOT commit or wake maintenance --
+    the caller owns both (single endpoint: commit + wake immediately; batch:
+    ONE commit for the whole batch, wake once). Expected per-item outcomes:
+    never_persist -> 422, exact duplicate -> 200, fresh insert -> 201.
+    Unexpected DB errors propagate to the caller."""
     # Phase 1 step 3: never_persist marker. Client declares the memory is
     # ephemeral and must never hit durable storage. Server honors it with an
     # explicit 422 (NOT retryable-5xx: the hook spool retries 4xx forever,
@@ -837,11 +845,11 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     # NOTE: client-side surfaces (~/.ark/spool.jsonl, harness session logs)
     # are outside server control and documented as such in the admin guide.
     if isinstance(req.metadata, dict) and req.metadata.get("never_persist") is True:
-        raise HTTPException(
-            status_code=422,
-            detail="never_persist=true: memory refused; nothing stored. "
-                   "Client must drop it locally (it is not queued, spooled, or retried server-side).",
-        )
+        return 422, {
+            "status": "rejected",
+            "detail": "never_persist=true: memory refused; nothing stored. "
+                      "Client must drop it locally (it is not queued, spooled, or retried server-side).",
+        }
 
     # Logic to determine tier based on content and importance
     importance = req.importance
@@ -913,7 +921,7 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
         if dup is not None:
             # additive "tier"/"redacted": stored tier of the existing row and
             # whether THIS request carried scrimmable secrets.
-            return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True, "tier": dup["tier"], "redacted": redacted})
+            return 200, {"status": "duplicate", "id": dup["id"], "duplicate": True, "tier": dup["tier"], "redacted": redacted}
     # Phase 2 provenance-lite: client-declared harness label, verbatim.
     if "harness" in mem_cols and req.harness is not None:
         cols += ",harness"
@@ -933,15 +941,49 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ann_index_pending'")
     if await cur_t.fetchone():
         await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))
+    # additive "tier"/"redacted": stored tier and whether secrets were scrirmed
+    # (legacy {id, duplicate} shape preserved by the single endpoint below).
+    return 201, {"status": "created", "id": mid, "duplicate": False, "tier": target_tier, "redacted": redacted}
+
+
+@app.post("/api/retain", dependencies=[Depends(require_api_key)])
+async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    status, res = await _retain_one(db, req)
     await db.commit()
     # Phase 4: wake the maintenance loop so the new row gets embedded and the
     # dedup scan runs well inside the 60s suggestion budget (never blocks the
     # write path -- fire-and-forget event set).
     if _maintenance_wake is not None:
         _maintenance_wake.set()
-    # additive "tier"/"redacted": stored tier and whether secrets were scrirmed
-    # (legacy {id, duplicate} shape preserved).
-    return JSONResponse(status_code=201, content={"id": mid, "duplicate": False, "tier": target_tier, "redacted": redacted})
+    if status == 422:
+        # legacy HTTPException shape: {"detail": ...}
+        return JSONResponse(status_code=422, content={"detail": res["detail"]})
+    # legacy {id, duplicate, tier, redacted} shape preserved exactly; the
+    # batch-only "status" key is stripped here.
+    return JSONResponse(status_code=status, content={k: v for k, v in res.items() if k != "status"})
+
+
+@app.post("/api/retain_batch", dependencies=[Depends(require_api_key)])
+async def retain_batch(req: RetainBatchRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    """Phase 3 (Branch A, gate PASS 2026-12-07): serves the hook spool flush
+    as ONE request. Contract: every item runs the identical _retain_one
+    pipeline as a single retain; the whole batch commits once (durable
+    together, nothing partial survives a crash mid-batch); a poison item
+    (never_persist or unexpected error) is reported per-item and never fails
+    the rest of the batch. 201 means the batch committed -- the per-item
+    "status" (created|duplicate|rejected|error) is the source of truth."""
+    results = []
+    for i, item in enumerate(req.items):
+        try:
+            _status, res = await _retain_one(db, item)
+            results.append({"index": i, **res})
+        except Exception as exc:
+            logging.exception("retain_batch: item %d failed", i)
+            results.append({"index": i, "status": "error", "error": str(exc)})
+    await db.commit()
+    if _maintenance_wake is not None:
+        _maintenance_wake.set()
+    return JSONResponse(status_code=201, content={"results": results})
 
 
 @app.get("/api/recall", dependencies=[Depends(require_api_key)])
