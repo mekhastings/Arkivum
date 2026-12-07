@@ -1067,6 +1067,43 @@ async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[T
     return await recall(q=q, namespace=namespace, tier=tier, limit=limit, alpha=alpha, min_sim=min_sim, db=db)
 
 
+@app.delete("/api/memories/{memory_id}", dependencies=[Depends(require_api_key)])
+async def delete_memory(memory_id: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    """Hard delete by id -- the cleanup path for test/leaked rows and anything
+    that must not survive (merge only supersedes; recall then hides the row but
+    the data stays on disk).
+
+    Purges, in one commit: the memories row (the memories_ad trigger removes
+    its FTS entry; hash_sha256 lives on the row so exact-dedup forgets it),
+    entity back-references (FK ON DELETE SET NULL handles this when the
+    foreign_keys pragma applied -- the explicit UPDATE is belt-and-braces for
+    connections where it silently failed), and any merge_suggestions touching
+    the id. The vec0 vector is deleted right after, keyed by the pre-delete
+    rowid; if that fails, the next maintenance resync drops the orphan anyway.
+
+    Rows that superseded THIS one keep a dangling superseded_by -- they were
+    already hidden from recall, so visibility is unchanged."""
+    cur = await db.execute("SELECT rowid FROM memories WHERE id = ?", (memory_id,))
+    row = await cur.fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="memory not found")
+    memory_rowid = row[0]
+    await db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+    await db.execute("UPDATE entities SET memory_id = NULL WHERE memory_id = ?", (memory_id,))
+    if await _table_exists(db, "merge_suggestions"):
+        await db.execute(
+            "DELETE FROM merge_suggestions WHERE old_id = ? OR new_id = ?",
+            (memory_id, memory_id),
+        )
+    await db.commit()
+    if await _table_exists(db, _VEC_TABLE):
+        await db.execute(
+            f"DELETE FROM {_VEC_TABLE} WHERE memory_rowid = ?", (memory_rowid,)
+        )
+        await db.commit()
+    return {"status": "deleted", "id": memory_id}
+
+
 @app.post("/api/admin/reindex", dependencies=[Depends(require_api_key)])
 async def admin_reindex(db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     """On-demand ANN maintenance: drain pending embeds, backfill missing
