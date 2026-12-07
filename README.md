@@ -177,19 +177,19 @@ curl http://127.0.0.1:8765/hook.py -o hook.py  # single file copy
 
 **For `opencode` (any machine on `192.168.x`):**
 
-Already on `dev-workstation` `$env:USERPROFILE\.config\opencode\opencode.jsonc:4`:
+Already on `dev-workstation` `$env:USERPROFILE\.config\opencode\opencode.jsonc` (V2 nests servers under `mcp.servers`):
 ```json
 "mcp": {
-  "ark-memory-local": {
-    "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"},
-    "enabled": true
-  },
-  "ark-memory-remote": {
-    "type": "remote",
-    "url": "http://127.0.0.1:8765/mcp",
-    "enabled": true
+  "servers": {
+    "ark-memory-local": {
+      "type": "local",
+      "command": ["python","-m","ark_memory.mcp"],
+      "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"}
+    },
+    "ark-memory-remote": {
+      "type": "remote",
+      "url": "http://127.0.0.1:8765/mcp"
+    }
   }
 }
 ```
