@@ -26,15 +26,17 @@ so clients never have to guess. Ignored client tiers are logged at INFO
 
 ## Configuration: what is live vs. dead
 
-`ark_memory/heuristics_config.json` exists but is **almost entirely dead**:
-no code path loads it today.
+`ark_memory/heuristics_config.json` was almost entirely dead; Phase 4 wired
+one key. Current state:
 
-- Live thresholds live in code: `tiering.py`
+- **Live:** `decay_rate` -- the recency component of `/api/boot` ranking
+  (`effective_importance = importance * decay_rate^(age_days/30)`, read at
+  server start) and the nightly archival sweep signal
+  (`scripts/nightly_maintenance.py`). Editing it takes effect after a
+  service restart. Any missing/out-of-range value falls back to 0.95.
+- Live thresholds still live in code: `tiering.py`
   (`identify_content_type`: importance > 0.8 AND frequency >= 3 -> learned)
   and `migration.py` (`PROMOTION_THRESHOLD = 3`).
-- `decay_rate` in the config is reserved for Phase 4 of the hardening plan
-  (recency component of boot ranking + archival sweep signal). It is not
-  wired yet; editing it changes nothing.
 - The `weights`, `promotion_thresholds`, and `audit_log_path` sections are
   documentation-only until a phase wires them. Do not expect edits there to
   take effect.
@@ -139,6 +141,35 @@ the original stays restorable.
   artifact is not over-read: recall's embedder/ANN branch stays dark (no
   embedder service in the replica), and no scenario races a 100-item batch
   against single writers -- add that as an S4 before any future re-gate.
+
+## Ranking decay & contradiction detection (Phase 4)
+
+- **Boot ranking:** `/api/boot` scores memories as
+  `importance * decay_rate^(age_days/30)` with `decay_rate` from
+  `heuristics_config.json` (0.95 default) -- a much gentler curve than the
+  old hardcoded `exp(-age/30)`. Before/after evidence for the change is
+  archived in `docs/ranking-eval-phase4-20261207.log` (fixed 12-question
+  eval set, `python tests/eval_ranking.py`; hit@5 must not regress).
+- **Contradiction detection:** the paced near-dup scan
+  (`_dedup_scan`, unchanged cadence) now classifies its advisory rows.
+  Cosine >= 0.97 + same namespace -> `kind='dup'` (as before). In the band
+  0.85 <= cosine < 0.97, a pair is flagged `kind='contradiction'` only when
+  both contents are >= 40 chars and FTS5/BM25 finds **no** shared
+  non-stopword token between them (high semantic similarity + zero lexical
+  overlap = suspect contradiction). The `merge_suggestions.kind` column
+  (migration v5) is additive; pre-v5 rows default to `'dup'`, which is
+  factually correct -- they all came from the dup band. Recall responses
+  carry the suggestion additively (`merge_suggestion.kind`).
+- **Advisory invariant (D4):** nothing is ever auto-applied or auto-
+  deleted. `kind='contradiction'` rows are review prompts: merge, dismiss,
+  or tombstone by hand.
+- **Nightly archival sweep:** `scripts/nightly_maintenance.py` now prints
+  archival candidates -- live, non-core, older than 30 days with
+  effective importance < 0.05 -- to the cron log. Report only; archiving
+  means a human calls the tombstone endpoint (`DELETE /api/memories/{id}`).
+  This run also fixed a pre-existing crash: `wal_checkpoint(TRUNCATE)`
+  executed before `commit()` held the write transaction open and failed
+  with `SQLITE_LOCKED` on every run.
 
 ## Feedback dedup (F6)
 

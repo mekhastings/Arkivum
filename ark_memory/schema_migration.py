@@ -94,10 +94,32 @@ def _migrate_v4(cur):
             raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
 
 
+def _migrate_v5(cur):
+    """user_version 4 -> 5: Phase 4 contradiction detection.
+
+    Additive only: merge_suggestions.kind ('dup' | 'contradiction').
+    Every pre-existing suggestion came from the near-dup band, so the
+    'dup' default is factually correct, not a guess. The CHECK passes
+    for all existing rows via that default (SQLite allows CHECK on
+    ADD COLUMN when a non-null default satisfies it).
+    """
+    _guarded_add_column(
+        cur,
+        "merge_suggestions",
+        "kind",
+        "TEXT NOT NULL DEFAULT 'dup' CHECK(kind IN ('dup','contradiction'))",
+    )
+    # Verify before bumping version.
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(merge_suggestions)").fetchall()]
+    if "kind" not in col_check:
+        raise RuntimeError("Migration verification failed -- merge_suggestions.kind missing")
+
+
 _MIGRATIONS = {
     2: _migrate_v2,
     3: _migrate_v3,
     4: _migrate_v4,
+    5: _migrate_v5,
 }
 
 
