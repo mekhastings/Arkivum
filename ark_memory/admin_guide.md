@@ -83,6 +83,31 @@ rely on server retries.)
 in `metadata` values are stored verbatim (the plan scoped ingest scrubbing
 to content). Do not put secrets in metadata.
 
+## Tombstones, restore & GC (Phase 2)
+
+`DELETE /api/memories/{id}` is a **soft delete**: the row is stamped
+`deleted_at` and hidden from every read path (recall BM25 + ANN candidates,
+boot, graph/ego, export json+md), but nothing is purged. Exact-dedup ignores
+tombstoned hashes, so re-retaining the same content inserts a fresh row while
+the original stays restorable.
+
+- **Restore:** `POST /api/restore/{id}` clears the tombstone inside the
+  90-day window (unknown, live, or expired ids all 404). The row keeps its
+  content, FTS entry, entities, and `memories.vec` BLOB; the vec0 index entry
+  is re-added by the next maintenance resync.
+- **GC:** the nightly cron (`deploy/cron-nightly.sh`) hard-deletes tombstones
+  older than 90 days (same predicate as `ark_memory.tombstone_gc`, covered by
+  fixture-timestamp tests). The FTS delete trigger fires per row; vec0 orphans
+  heal on the next resync.
+- **Recovery story:** tombstone + 90-day window + nightly `/export` snapshots.
+  Deliberately cut (EGM zoom-out): revision history, undo, optimistic version
+  guards.
+- **Provenance:** retain accepts an optional `harness` string (client-declared
+  label like `opencode`/`codex`), recorded verbatim. It is an honest label --
+  identity is the shared API key, not device-level assurance.
+- **Pre-migration DBs** (no `deleted_at` column) keep the legacy hard-delete
+  behavior; the column arrives with the user_version=4 migration at startup.
+
 ## Feedback dedup (F6)
 
 `POST /api/feedback` dedups re-votes via an in-memory

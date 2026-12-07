@@ -24,4 +24,10 @@ fi
 
 # FTS5 delete trigger fires automatically on DELETE from memories table
 sqlite3 /srv/ark-memory/memory.db "DELETE FROM memories WHERE ttl_seconds IS NOT NULL AND created_at + ttl_seconds < strftime('%s','now');" || true
+# Phase 2: tombstone GC -- hard-delete rows tombstoned longer than the 90-day
+# restore window. Single source of truth: ark_memory.tombstone_gc (busy_timeout,
+# PRAGMA foreign_keys=ON orphan cleanup, pre-v4 no-op guard, fixture-timestamp
+# tests in tests/test_tombstones.py). FTS delete trigger fires per row; vec0
+# orphans heal on the next server-side resync.
+ionice -c3 nice -n19 python3 -m ark_memory.tombstone_gc /srv/ark-memory/memory.db || true
 sqlite3 /srv/ark-memory/memory.db "PRAGMA fts5_optimize(memories_fts);" || true
