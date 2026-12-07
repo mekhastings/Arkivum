@@ -31,15 +31,16 @@ python -m ark_memory.mcp  # or REST
 curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' -d '{"namespace":"world","content":"..."}'
 ```
 
-**For opencode** add to `opencode.jsonc` (already done on dev-workstation `$env:USERPROFILE\.config\opencode\opencode.jsonc:4`):
+**For opencode** add to `opencode.jsonc` (V2 nests servers under `mcp.servers`; already configured on dev-workstation `$env:USERPROFILE\.config\opencode\opencode.jsonc`):
 
 ```json
 "mcp": {
-  "ark-memory-local": {
-    "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"},
-    "enabled": true
+  "servers": {
+    "ark-memory-local": {
+      "type": "local",
+      "command": ["python","-m","ark_memory.mcp"],
+      "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"}
+    }
   }
 }
 ```
