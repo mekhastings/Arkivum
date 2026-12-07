@@ -38,6 +38,13 @@ def _virtual_tables(conn: sqlite3.Connection) -> set[str]:
     return {r[0] for r in rows}
 
 
+def _vtab_ddl(conn: sqlite3.Connection, name: str) -> str:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)
+    ).fetchone()
+    return (row[0] or "") if row else ""
+
+
 def _shadow_tables(all_tables: list[str], virtuals: set[str]) -> set[str]:
     """FTS5 shadow tables are named <vtab>_<suffix>; they are rebuilt when
     rows are inserted into the virtual table itself, never copied directly."""
@@ -61,7 +68,7 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
     src = sqlite3.connect(src_path)
     try:
         av = src.execute("PRAGMA auto_vacuum").fetchone()[0]
-        if av == 2:  # FULL
+        if av == 1:  # 1=FULL, 2=INCREMENTAL, 0=NONE
             print(f"{src_path}: auto_vacuum already FULL - nothing to do")
             return 0
 
@@ -69,7 +76,17 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
         all_tables = _list_tables(src)
         virtuals = _virtual_tables(src)
         shadows = _shadow_tables(all_tables, virtuals)
-        plain = [t for t in all_tables if t not in shadows]
+        # plain = real (non-virtual) tables that are not FTS5 shadow tables.
+        plain = [t for t in all_tables if t not in virtuals and t not in shadows]
+        # vec0 tables are derived ANN indexes: the app recreates and resyncs
+        # them from memories.vec on every startup (lifespan -> _sync_vec_table),
+        # and sqlite-vec must be loaded just to CREATE or query them -- which
+        # this stdlib-only script must not assume. Skip them entirely; the
+        # memories.vec BLOBs ride along with the plain-table data copy, so the
+        # next app start rebuilds the index. FTS5 (built in) keeps its
+        # rowid-preserving copy because the recall join needs that rowid.
+        vec_virtuals = {t for t in virtuals if "vec0" in _vtab_ddl(src, t).lower()}
+        fts_virtuals = sorted(virtuals - vec_virtuals)
 
         new_path = src_path + ".new"
         if os.path.exists(new_path):
@@ -79,7 +96,7 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
             # must be set before any table exists
             dst.execute("PRAGMA auto_vacuum=FULL")
             got = dst.execute("PRAGMA auto_vacuum").fetchone()[0]
-            if got != 2:
+            if got != 1:  # FULL reads back as 1 (2 would be INCREMENTAL)
                 print(f"ERROR: could not enable auto_vacuum on {new_path} (got {got})")
                 return 1
 
@@ -89,7 +106,7 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
                     "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (t,)
                 ).fetchone()[0]
                 dst.execute(ddl)
-            for v in sorted(virtuals):
+            for v in fts_virtuals:
                 ddl = src.execute(
                     "SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (v,)
                 ).fetchone()[0]
@@ -105,7 +122,7 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
                     dst.executemany(f'INSERT INTO "{t}"({collist}) VALUES ({marks})', rows)
 
             # 3) copy FTS data preserving rowid (recall joins on rowid)
-            for v in sorted(virtuals):
+            for v in fts_virtuals:
                 cols = [r[1] for r in src.execute(f'PRAGMA table_info("{v}")').fetchall()]
                 if not cols:
                     continue
@@ -124,7 +141,7 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
 
             # 5) verify row counts before any swap
             mismatches = []
-            for t in plain + sorted(virtuals):
+            for t in plain + fts_virtuals:
                 n_src = src.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
                 n_dst = dst.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
                 if n_src != n_dst:
@@ -134,9 +151,14 @@ def rebuild(src_path: str, apply_swap: bool) -> int:
                 return 1
             dst_vac = dst.execute("PRAGMA auto_vacuum").fetchone()[0]
             print(f"OK: rebuilt with auto_vacuum={dst_vac}, user_version={user_version}, "
-                  f"tables verified: {len(plain) + len(virtuals)}")
+                  f"tables verified: {len(plain) + len(fts_virtuals)}")
         finally:
             dst.close()
+        # Release the source file handle before the rename below: Windows
+        # refuses os.replace() on a file with an open connection (Linux allows
+        # it, but closing here is correct and portable). The outer finally
+        # re-closes defensively; sqlite3 close() is idempotent.
+        src.close()
 
         if apply_swap:
             bak_path = src_path + _BAK_SUFFIX
