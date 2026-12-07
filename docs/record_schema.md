@@ -158,25 +158,25 @@ client retain (POST /api/retain | /api/retain_batch)
   GC hard-deletes it (`app.py:1382-1394`, `tombstone_gc.py:21-22`).
 - **spool** — The client-side retry queue at `~/.ark/spool.jsonl`
   (`ARK_SPOOL_PATH` override), bounded to the newest 500 entries
-  (`_SPOOL_MAX = 500`, `hook.py:86`). Failed retains are appended; a later
-  success flushes the queue. **Plan-vs-code discrepancy:** the plan says the
-  spool flushes via `POST /api/retain_batch`, and the server endpoint plus the
-  documented client contract exist (`app.py:1067`, `admin_guide.md:115-128`:
-  drop only per-item `rejected`, re-send `error` items), but the shipped hook
-  flushes with single `POST /api/retain` calls (`hook.py:132-166`,
-  `_post_retain` at `hook.py:114-129`), and `_post_retain` treats **any**
-  non-2xx — including 422 `rejected`/`never_persist` — as a failure, so
-  rejected items currently stay in the spool instead of being dropped. The
-  batch wiring is not yet in `hook.py`.
+  (`_SPOOL_MAX = 500`, `hook.py:87`). Only *retryable* failures are queued:
+  `_post_retain` is tri-state `'ok'`/`'rejected'`/`'fail'` (`hook.py:115-140`)
+  and 422 `never_persist` is permanent -- never spooled, never retried. A
+  later success flushes the queue via `POST /api/retain_batch` in chunks of
+  100 (`hook.py:166-216`), honoring the documented client contract
+  (`app.py:1067`, `admin_guide.md:115-128`): `rejected` items dropped,
+  `error` items re-sent next flush, batch transport failure keeps the whole
+  chunk. *Resolved 2026-12-07 (PR #24 follow-up):* the original wiring used
+  single `POST /api/retain` calls and treated any non-2xx -- including 422 --
+  as retryable, so rejected items poisoned the spool forever.
 - **hook output cap ("10x280")** — The client-side injection budget in
-  `hook.py`: at most **10 memories** injected (`hook.py:236-237`,
-  `hook.py:376,393-395`), each capped at **280 chars** (`_clean_content`
-  returns `s[:280]`, `hook.py:212`). The `format_memories` filter chain
-  (`hook.py:215-246`): importance floor `< 0.4` skipped (`hook.py:222`),
-  raw file-path/noise rows skipped (`hook.py:226-227`), paths/SHA256/ssh-key
-  noise stripped from content (`hook.py:205-211`), exact-duplicate cleaned
-  content skipped (`hook.py:229-230,234`), cleaned length `< 15` chars
-  skipped (`hook.py:232`), stop at 10 entries (`hook.py:236-237`).
+  `hook.py`: at most **10 memories** injected (`hook.py:286-287`,
+  `hook.py:426-427,443-445`), each capped at **280 chars** (`_clean_content`
+  returns `s[:280]`, `hook.py:262`). The `format_memories` filter chain
+  (`hook.py:265-287`): importance floor `< 0.4` skipped (`hook.py:272`),
+  raw file-path/noise rows skipped (`hook.py:276-277`), paths/SHA256/ssh-key
+  noise stripped from content (`hook.py:255-261`), exact-duplicate cleaned
+  content skipped (`hook.py:279-280,284`), cleaned length `< 15` chars
+  skipped (`hook.py:282`), stop at 10 entries (`hook.py:286-287`).
 - **EGM** — Not defined anywhere in the repo; it appears exactly once, in the
   admin guide's scope-cut note ("Deliberately cut (EGM zoom-out): revision
   history, undo, optimistic version guards", `admin_guide.md:105`). From usage
@@ -231,11 +231,12 @@ client retain (POST /api/retain | /api/retain_batch)
 
 ### Plan-vs-code discrepancies found during verification
 
-1. **Spool flush transport:** plan says `POST /api/retain_batch`; shipped
-   `hook.py` still uses single `POST /api/retain` and keeps 422-rejected items
-   in the spool instead of dropping them (details in the *spool* glossary
-   entry). The server-side batch endpoint and its documented drop/resend
-   contract exist and are tested, but the hook is not wired to them.
+1. **Spool flush transport (resolved 2026-12-07, PR #24 follow-up):** the
+   plan said `POST /api/retain_batch`; the shipped hook originally used
+   single `POST /api/retain` and kept 422-rejected items in the spool
+   (poison loop). Fixed: tri-state `_post_retain` (422 = permanent, never
+   spooled) and a batch flush honoring the documented drop/resend contract
+   (see the *spool* glossary entry).
 2. **`metadata` naming:** plan lists `metadata`; the column is `metadata_json`
    (request field is `metadata`).
 3. **`frequency`:** exists (`db.py:45`) but is pinned to 1 at retain

@@ -75,20 +75,30 @@ for cfg in [pathlib.Path.home()/".config/opencode/opencode.jsonc", pathlib.Path.
             py_cmd = "python3"
     except: pass
     changed=False
-    if "ark-memory-local" not in m:
+    # opencode V2 nests servers under mcp.servers ("V2 does not place server
+    # names directly under mcp" -- opencode.ai/docs/mcp-servers). Migrate any
+    # flat entries this installer wrote on older versions.
+    for legacy in ("ark-memory-local", "ark-memory-remote"):
+        if legacy in m:
+            m.setdefault("servers", {}).setdefault(legacy, m.pop(legacy))
+            changed = True
+    if m.pop("enabled", None) is not None:  # stray V1 leftover; toggle is per-server `disabled`
+        changed = True
+    servers = m.setdefault("servers", {})
+    if "ark-memory-local" not in servers:
         env={"ARK_MEMORY_URL":URL}
         if KEY:
             env["ARK_API_KEY"]=KEY
-        m["ark-memory-local"]={"type":"local","command":[py_cmd,"-m","ark_memory.mcp"],"environment":env,"enabled":True}
+        servers["ark-memory-local"]={"type":"local","command":[py_cmd,"-m","ark_memory.mcp"],"environment":env}
         changed=True
     else:
         # fix existing broken `python` -> `python3` on systems without `python`
-        cur_cmd = m["ark-memory-local"].get("command", [])
+        cur_cmd = servers["ark-memory-local"].get("command", [])
         if cur_cmd and cur_cmd[0] == "python" and not shutil.which("python") and shutil.which("python3"):
-            m["ark-memory-local"]["command"][0] = "python3"
+            servers["ark-memory-local"]["command"][0] = "python3"
             changed=True
-    if "ark-memory-remote" not in m:
-        m["ark-memory-remote"]={"type":"remote","url":f"{URL}/mcp","enabled":True}
+    if "ark-memory-remote" not in servers:
+        servers["ark-memory-remote"]={"type":"remote","url":f"{URL}/mcp"}
         changed=True
     # ensure global instructions includes AGENTS.md so `world` spans all projects
     instr = d.get("instructions")

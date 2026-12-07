@@ -43,7 +43,7 @@ Then in prompt just say `recall`/`remember`/`boot`, or let the hook inject.
 
 ## MCP server config
 
-Verified against the live `~/.config/opencode/opencode.jsonc` (key redacted; note the `servers` wrapper the AGENTS.md snippet omits):
+Verified against the live `~/.config/opencode/opencode.jsonc` (key redacted; V2 nests servers under the `servers` wrapper):
 
 ```json
 "mcp": {
@@ -61,6 +61,8 @@ Verified against the live `~/.config/opencode/opencode.jsonc` (key redacted; not
   }
 }
 ```
+
+The live config's `"enabled": true` is a legacy leftover V2 ignores — `disabled: true` is the only per-server toggle (omit it to stay enabled).
 
 `opencode mcp list` should show `ark-memory-local ✓ connected`.
 
