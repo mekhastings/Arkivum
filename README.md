@@ -216,7 +216,7 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id,duplicate,tier}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Response reports the stored tier. |
+| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id,duplicate,tier,redacted}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Secrets are scrirmed to `[REDACTED:<TYPE>]` before storage; `metadata.never_persist=true` -> 422, nothing stored. |
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
 | `GET` | `/api/search` | alias of `recall` |
 | `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |

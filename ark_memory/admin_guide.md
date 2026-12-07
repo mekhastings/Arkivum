@@ -53,6 +53,36 @@ Note: nothing in the running server increments `memories.frequency` yet
 for rows whose frequency was set out-of-band. Real frequency tracking is a
 Phase 4 item.
 
+## Privacy at ingest (Phase 1)
+
+`POST /api/retain` scrims secrets before storage (decision D3: scrim-only,
+never reject -- the hook spool retries 4xx forever). The pinned pattern
+inventory (v1, `ark_memory/redaction.py`) covers PEM private keys, AWS
+access keys, GitHub tokens (`ghp_`/`github_pat_`), `sk-` API keys, generic
+`Bearer` tokens, and long hex secrets; matches become greppable
+`[REDACTED:<TYPE>]` tokens and the response carries an additive
+`redacted: true` flag. The pattern list is extensible without code changes:
+point `ARK_REDACT_PATTERNS` at a JSON file of `{"name", "regex"}` entries.
+Filesystem paths are deliberately NOT scrimmed at ingest (false positives
+on ordinary memories); path stripping stays at inject time
+(`hook._clean_content`). Scrim runs before the dedup hash, so dedup
+operates on stored (scrirmed) text.
+
+`metadata.never_persist = true` is honored server-side: the retain is
+refused with 422 and nothing is stored, queued, or retried. The marker is
+strict -- only the JSON boolean `true` counts (`1`/`"true"` do not).
+**Out of server control (documented per plan):** client-side surfaces -- the
+hook's local spool (`~/.ark/spool.jsonl`) and harness session logs -- can
+still contain the content before it ever reaches the server. Clear those
+locally if a memory must not exist anywhere. (Note for client authors: a
+422 refusal is terminal for the row -- the hook's generic spool would retry
+it forever, so never-persist clients must drop the payload locally, not
+rely on server retries.)
+
+**Known limitation:** the scrim pass covers `content` only. Secrets placed
+in `metadata` values are stored verbatim (the plan scoped ingest scrubbing
+to content). Do not put secrets in metadata.
+
 ## Feedback dedup (F6)
 
 `POST /api/feedback` dedups re-votes via an in-memory
