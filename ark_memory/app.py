@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
 from .models import FeedbackRequest, MergeRequest, RetainRequest, Tier
-from .schema_migration import apply_schema_migration
+from .schema_migration import apply_schema_migration, repair_legacy_fts_triggers
 from .util import content_hash
 from ark_memory.tiering import identify_content_type, get_tier_transition
 
@@ -56,7 +56,11 @@ def get_db_path() -> str:
 
 _EMBED_URL = os.getenv("ARK_EMBEDDING_URL", "http://127.0.0.1:8080")
 _EMBED_MODEL = os.getenv("ARK_EMBED_MODEL", "embeddinggemma-300m-Q4_0")
-_EMBED_TIMEOUT = 10.0       # seconds per attempt; llama-swap cold loads can take seconds
+_EMBED_TIMEOUT = 30.0       # seconds per attempt; llama-swap cold model loads
+                            # measured ~21s (2026-12-07), so 10s guaranteed
+                            # first-call failures. Embeds only run on the
+                            # maintenance path (never the write path), so a
+                            # longer timeout cannot slow retains.
 _BREAKER_THRESHOLD = 5      # consecutive failures before the breaker opens
 _BREAKER_COOLDOWN = 60.0    # half-open probe interval
 _EMBED_DIM = int(os.getenv("ARK_EMBED_DIM", "768"))
@@ -99,7 +103,7 @@ async def embed_texts(texts: list) -> Optional[list]:
     names the swapsycl alias, e.g. ARK_EMBED_MODEL).
 
     Returns list of float vectors in input order, or None when the service is
-    unavailable and recall must fall back to BM25-only. Breaker: 10s timeout
+    unavailable and recall must fall back to BM25-only. Breaker: 30s timeout
     per attempt, opens after _BREAKER_THRESHOLD consecutive failures,
     half-open probe every _BREAKER_COOLDOWN seconds (no fast-fail on the
     first cold call).
@@ -608,6 +612,14 @@ async def lifespan(app: FastAPI):  # type: ignore
         db = await init_db(db_path)
         await db.close()
         await asyncio.to_thread(apply_schema_migration, db_path)
+        # Legacy 'delete'-command FTS triggers (pre-8af95fb) raise "SQL logic
+        # error" on every UPDATE/DELETE; IF NOT EXISTS never replaces them, so
+        # repair unconditionally on every startup (idempotent, no-op when
+        # correct). Caught live 2026-12-07: vec backfill + delete API failed
+        # on the server while fresh DBs tested clean.
+        repaired = await asyncio.to_thread(repair_legacy_fts_triggers, db_path)
+        if repaired:
+            logging.warning("repaired legacy FTS triggers: %s", ", ".join(repaired))
         # Phase 1 (v4.2): create + resync the sqlite-vec table from existing
         # vectors, then keep it fresh (drain ann_index_pending + backfill every
         # 15 min; resync on drift).
