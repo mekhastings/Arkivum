@@ -101,7 +101,12 @@ jobs:
           sudo -n cp /srv/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
           cat /etc/systemd/system/ark-memory.service
           sudo -n systemctl daemon-reload || true
-          sudo -n systemctl enable --now ark-memory.service || sudo -n systemctl restart ark-memory.service || echo "systemctl failed"
+          # enable wires boot (idempotent); restart is the actual code reload.
+          # enable --now alone is a NO-OP on a running service, so the old
+          # "|| restart" fallback never ran and deploys went red on the
+          # ActiveEnterTimestamp check despite working sudoers (2026-12-07).
+          sudo -n systemctl enable ark-memory.service || true
+          sudo -n systemctl restart ark-memory.service || echo "systemctl restart failed (check sudoers NOPASSWD for khasti)"
           sleep 3
           sudo -n systemctl status ark-memory.service --no-pager 2>&1 | head -60 || systemctl status ark-memory.service --no-pager 2>&1 | head -60 || true
           echo "=== journal ==="
@@ -121,7 +126,7 @@ jobs:
           # would pass (an older-but-post-v4.1 process answers 200).
           AFTER_TS=$(systemctl show ark-memory -p ActiveEnterTimestamp --value 2>/dev/null || true)
           if [ -n "$BEFORE_TS" ] && [ "$BEFORE_TS" = "$AFTER_TS" ]; then
-            echo "::error::service did not restart (ActiveEnterTimestamp unchanged: $AFTER_TS) -- running process is stale; grant runner sudoers NOPASSWD for 'systemctl restart ark-memory.service' or restart manually"
+            echo "::error::service did not restart (ActiveEnterTimestamp unchanged: $AFTER_TS) -- running process is stale; check for 'systemctl restart failed' above, or restart manually as khasti"
             exit 1
           fi
           # Fail loudly: a silent no-op deploy (sudo restart unavailable) used
