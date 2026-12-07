@@ -73,6 +73,18 @@ CREATE TABLE IF NOT EXISTS reflect_queue (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_reflect_status ON reflect_queue(status, created_at);
+-- F2: audit trail for the tier-migration CLI (ark_memory/migration.py). This
+-- table was referenced but never created, so every audit INSERT failed and
+-- was swallowed. Bounded by usage (one row per batch migration action), not
+-- a hot path.
+CREATE TABLE IF NOT EXISTS migration_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  timestamp INTEGER NOT NULL,
+  namespace TEXT NOT NULL,
+  action_type TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  success INTEGER NOT NULL
+);
 """
 
 async def init_db(db_path: str | Path) -> aiosqlite.Connection:  # type: ignore[no-any-unimported]
