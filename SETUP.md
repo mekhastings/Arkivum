@@ -32,7 +32,9 @@ The one-time setup above is complete (venv exists, service running). Since then:
   1. Provision /etc/ark-memory/ark-memory.env (root:root, mode 0640) with
      ARK_API_KEY=<shared secret>. Clients must carry the key BEFORE the
      restart flips enforcement. ARK_EMBEDDING_URL defaults to
-     http://127.0.0.1:8080 in code; set it only to override.
+     http://127.0.0.1:8080 in code; set it only to override. Embeddings
+     use the OpenAI /v1/embeddings protocol; ARK_EMBED_MODEL (default
+     embeddinggemma-300m-Q4_0) names the llama-swap alias to load.
   2. Either grant the runner restart rights (sudoers NOPASSWD for
      /bin/systemctl restart ark-memory.service) or run
      sudo systemctl restart ark-memory.service manually after the next deploy.
