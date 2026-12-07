@@ -260,17 +260,46 @@ async def _sync_vec_table(db) -> int:
     rows = await cur.fetchall()
     await db.execute(f"DELETE FROM {_VEC_TABLE}")
     batch = []
+    # Positional access: the maintenance loop and lifespan call this on
+    # connections WITHOUT row_factory, so r["vec"] raises "tuple indices must
+    # be integers or slices, not str" (caught live 2026-12-07: every cycle
+    # with rows to sync died here, leaving the vec0 index empty).
     for r in rows:
-        vec = _blob_to_vec(r["vec"])
+        vec = _blob_to_vec(r[1])
         if len(vec) != _EMBED_DIM:
             continue
-        batch.append((r["rowid"], _vec_to_blob(_normalize(vec))))
+        batch.append((r[0], _vec_to_blob(_normalize(vec))))
     if batch:
         await db.executemany(
             f"INSERT INTO {_VEC_TABLE}(memory_rowid, embedding) VALUES (?, ?)", batch
         )
     await db.commit()
     return len(batch)
+
+
+async def _vec_needs_resync(db) -> bool:
+    """True when the vec0 table diverges from memories.vec ground truth
+    (missing table, or a row-count mismatch under the same filters
+    _sync_vec_table applies). Two COUNTs -- cheap enough for every
+    maintenance cycle. Callers resync on drift so out-of-band writes that
+    never touched the sync path (the restart-safe backfill, manual DB fixes)
+    heal without waiting for a fresh retain."""
+    if not await _ensure_vec_table(db):
+        return False  # degraded: no vec layer, nothing to resync
+    cur = await db.execute("PRAGMA table_info(memories)")
+    cols = [r[1] for r in await cur.fetchall()]
+    sup = " AND superseded_by IS NULL" if "superseded_by" in cols else ""
+    # Dimension filter keeps the comparison exact: _sync_vec_table skips
+    # wrong-size blobs, so counting them as source rows would report drift
+    # forever and resync every cycle.
+    cur = await db.execute(
+        f"SELECT COUNT(*) FROM memories WHERE vec IS NOT NULL AND length(vec) = ?{sup}",
+        (_EMBED_DIM * 4,),
+    )
+    src = (await cur.fetchone())[0]
+    cur = await db.execute(f"SELECT COUNT(*) FROM {_VEC_TABLE}")
+    idx = (await cur.fetchone())[0]
+    return idx != src
 
 
 async def _ann_search(db, qvec: list, k: int) -> list:
@@ -544,15 +573,22 @@ async def _ann_maintenance_loop(interval: float = _MAINT_INTERVAL) -> None:
         if _maintenance_wake is not None:
             _maintenance_wake.clear()
         try:
-            if await _drain_and_backfill():
-                db = await aiosqlite.connect(get_db_path())
-                try:
+            wrote = await _drain_and_backfill()
+            db = await aiosqlite.connect(get_db_path())
+            try:
+                # Resync when fresh vectors were written OR when the index
+                # drifted from memories.vec (backfill-only updates, manual
+                # fixes). Before the drift check existed, a resync failure
+                # left the index empty forever: no new retain -> no wrote ->
+                # no resync (caught live 2026-12-07).
+                if wrote or await _vec_needs_resync(db):
                     await _sync_vec_table(db)
-                finally:
-                    await db.close()
-                # Phase 4: scan freshly embedded rows for near-dups right
-                # after the index refresh (advisory suggestions only).
-                await _dedup_scan()
+                if wrote:
+                    # Phase 4: scan freshly embedded rows for near-dups right
+                    # after the index refresh (advisory suggestions only).
+                    await _dedup_scan()
+            finally:
+                await db.close()
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1108,11 +1144,23 @@ async def delete_memory(memory_id: str, db: aiosqlite.Connection = Depends(get_d
             (memory_id, memory_id),
         )
     await db.commit()
-    if await _table_exists(db, _VEC_TABLE):
-        await db.execute(
-            f"DELETE FROM {_VEC_TABLE} WHERE memory_rowid = ?", (memory_rowid,)
+    # Best-effort vec0 cleanup keyed by the pre-delete rowid. The row is
+    # already committed gone -- a cleanup failure must NOT turn the response
+    # into a 500 for a delete that succeeded (live 2026-12-07: returned 500
+    # after committing, because _table_exists sees the table in sqlite_master
+    # but the DELETE still needs the extension loaded on THIS connection:
+    # "no such module: vec0"). The next _sync_vec_table resync drops any
+    # orphan row anyway. merge_memory already uses _ensure_vec_table here.
+    try:
+        if await _ensure_vec_table(db):
+            await db.execute(
+                f"DELETE FROM {_VEC_TABLE} WHERE memory_rowid = ?", (memory_rowid,)
+            )
+            await db.commit()
+    except Exception as exc:
+        logging.warning(
+            "vec0 cleanup after delete %s failed (%s); resync will heal", memory_id, exc
         )
-        await db.commit()
     return {"status": "deleted", "id": memory_id}
 
 
@@ -1124,9 +1172,14 @@ async def admin_reindex(db: aiosqlite.Connection = Depends(get_db)):  # type: ig
     wrote = await _drain_and_backfill()
     rebuilt = False
     suggestions = 0
-    if wrote:
+    # Same drift check as the maintenance loop: reindex must heal a stale
+    # index even when it wrote nothing new (live 2026-12-07 state: vectors
+    # backfilled, vec0 empty, reindex reported rebuilt:false and changed
+    # nothing).
+    if wrote or await _vec_needs_resync(db):
         await _sync_vec_table(db)
         rebuilt = True
+    if wrote:
         suggestions = await _dedup_scan()
     indexed = 0
     if await _ensure_vec_table(db):
