@@ -19,6 +19,10 @@ two short manual steps that remain: the API-key enforcement flip and housekeepin
 
 ## Automated deploy pipeline (no manual restarts for code)
 
+> **Branch note:** the GitHub *default branch* is `develop`, but all work
+> targets `main` and CI fires only on `main` pushes/PRs. Base PRs on `main`
+> explicitly (`gh pr create --base main`).
+
 `.github/workflows/ci.yml` on every push to `main`: rsyncs the repo to
 `/srv/ark-memory`, rebuilds `/srv/ark-memory/.venv`, runs a sqlite-vec smoke
 test, then does an **explicit** `systemctl enable` + `systemctl restart` (the old
@@ -39,7 +43,7 @@ accepted (it means the API-key gate is on).
 
 Clients already carry the key: the opencode `ark-memory-local` MCP env sets
 `ARK_API_KEY`, and `hook.py` / `mcp.py` send it as `X-API-Key`. The secret is
-**never committed** (the repo is public); it lives only in client configs and in
+**never committed** (the repo is **private** — raw.githubusercontent URLs 404 for anonymous fetches; use authenticated `gh api ... -H "Accept: application/vnd.github.raw"`); it lives only in client configs and in
 the root-owned env file below. Run as root (or `sudo`) on homepuff2 — replace
 `<shared secret>` with the key already present in `opencode.jsonc`:
 
