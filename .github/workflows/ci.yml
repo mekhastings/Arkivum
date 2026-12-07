@@ -13,7 +13,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp pytest pytest-asyncio hypothesis pytest-cov
+      # Single source of truth for runtime deps: pyproject.toml (a hardcoded
+      # list here drifted and shipped a deploy without sqlite-vec).
+      - run: pip install -e ".[dev]"
       - run: |
           set -o pipefail
           timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
@@ -35,7 +37,7 @@ jobs:
           set -e
           echo "=== deploy: setup-python python=$(python --version) node=$(node --version) ==="
           python -m venv .venv
-          .venv/bin/pip install -q fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp
+          .venv/bin/pip install -q -e .
           echo "=== build UI (force-graph) ==="
           if [ -f ui/package.json ]; then
             cd ui && npm ci --ignore-scripts || npm install
@@ -67,12 +69,25 @@ jobs:
           echo "python real $(readlink -f /srv/ark-memory/.venv/bin/python); is copy? $(test -L /srv/ark-memory/.venv/bin/python && echo symlink || echo copy)"
           # if still symlink to toolcache, copy binary to make it self-contained for systemd NoNewPrivileges
           if test -L /srv/ark-memory/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f /srv/ark-memory/.venv/bin/python) /tmp/pybin && cp /tmp/pybin /srv/ark-memory/.venv/bin/python3.11.real && ln -sf python3.11.real /srv/ark-memory/.venv/bin/python || true; fi
-          /srv/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite pydantic httpx anyio mcp
+          /srv/ark-memory/.venv/bin/pip install -e /srv/ark-memory
           ls -lh /srv/ark-memory/.venv/bin/uvicorn /srv/ark-memory/.venv/bin/python* 2>&1 | head -10
           echo "=== test venv ==="
           /srv/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
           /srv/ark-memory/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
           sudo -u khasti /srv/ark-memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -20 || echo "ark import failed"
+          echo "=== sqlite-vec smoke (hard fail: BM25-only degraded mode is not a deploy) ==="
+          /srv/ark-memory/.venv/bin/python - <<'EOF' || { echo "::error::sqlite-vec failed to load or KNN on server venv"; exit 1; }
+          import sqlite_vec, sqlite3, struct
+          db = sqlite3.connect(":memory:")
+          db.enable_load_extension(True)
+          db.load_extension(sqlite_vec.loadable_path())  # same path production uses (app.py _vec_ext_load)
+          db.enable_load_extension(False)
+          db.execute("CREATE VIRTUAL TABLE t USING vec0(e float[4])")
+          db.execute("INSERT INTO t(rowid, e) VALUES (1, ?)", (struct.pack("4f", 1, 0, 0, 0),))
+          rows = db.execute("SELECT rowid FROM t WHERE e MATCH ? ORDER BY distance LIMIT 1", (struct.pack("4f", 0, 1, 0, 0),)).fetchall()
+          assert rows, "vec0 KNN returned no rows"
+          print("sqlite-vec load + KNN smoke ok")
+          EOF
           echo "=== manual uvicorn test (bypass systemd) ==="
           timeout 5 sudo -u khasti bash -c 'cd /srv/ark-memory && /srv/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info' 2>&1 | head -40 || true
           curl -s http://127.0.0.1:8766/healthz 2>&1 | head -5 || echo "manual 8766 not up (expected if timeout)"
@@ -94,3 +109,18 @@ jobs:
           ls -lh /srv/ark-memory/ui/dist/ 2>&1 | head -20 || echo "ui dist missing"
           echo "=== pytest on /srv ==="
           /srv/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/srv/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/srv/ark-memory" -k "not integration" 2>&1 | head -100 || true
+          echo "=== verify new code is live ==="
+          # Fail loudly: a silent no-op deploy (sudo restart unavailable) used
+          # to show as green CI while the old process kept serving (Dec 3-6 gap).
+          # /api/boot exists only in post-v4.1 code, so 404 means old process.
+          # 401 is acceptable (API key enforcement on); 000 = service down.
+          for i in $(seq 1 10); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8765/api/boot?limit=1' || true)
+            if [ -n "$code" ] && [ "$code" != "404" ] && [ "$code" != "000" ]; then
+              echo "boot endpoint live (HTTP $code) -- new code confirmed"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "::error::deploy did not bring up new code (/api/boot still 404 after 30s) -- sudo systemctl restart likely blocked; check runner sudoers NOPASSWD or restart manually"
+          exit 1

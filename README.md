@@ -119,7 +119,7 @@ Ideal for single dev box or CI.
 ```bash
 git clone https://github.com/mekhastings/Arkivum.git && cd Arkivum
 python -m venv .venv && . .venv/bin/activate
-pip install -e .  # fastapi uvicorn aiosqlite mcp httpx anyio
+pip install -e .  # fastapi uvicorn aiosqlite mcp httpx anyio sqlite-vec
 
 # run
 ARK_DB=./memory.db ARK_API_KEY= uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
@@ -146,7 +146,7 @@ sudo visudo  # add: khasti ALL=(ALL) NOPASSWD: /usr/bin/apt-get,/bin/systemctl,/
 # deploy is automatic via GitHub Actions self-hosted runner `node-runner` on push to main
 # or manual:
 git clone https://github.com/mekhastings/Arkivum.git /srv/ark-memory
-python3 -m venv /srv/ark-memory/.venv && /srv/ark-memory/.venv/bin/pip install fastapi "uvicorn[standard]" aiosqlite mcp httpx
+python3 -m venv /srv/ark-memory/.venv && /srv/ark-memory/.venv/bin/pip install -e /srv/ark-memory  # deps from pyproject.toml
 sudo systemctl enable --now ark-memory.service
 curl http://127.0.0.1:8765/healthz
 ```
