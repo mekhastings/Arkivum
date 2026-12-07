@@ -216,7 +216,9 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id,duplicate,tier,redacted}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Secrets are scrirmed to `[REDACTED:<TYPE>]` before storage; `metadata.never_persist=true` -> 422, nothing stored. |
+| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance,harness}` -> `{id,duplicate,tier,redacted}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Secrets are scrirmed to `[REDACTED:<TYPE>]` before storage; `metadata.never_persist=true` -> 422, nothing stored. `harness` is an optional client-declared provenance label, recorded verbatim. |
+| `DELETE` | `/api/memories/{id}` | Soft delete (tombstone): hidden from recall/boot/graph-ego/export, restorable within 90 days; nightly GC hard-deletes expired tombstones. |
+| `POST` | `/api/restore/{id}` | Clear the tombstone inside the 90-day window; unknown/live/expired -> 404. |
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
 | `GET` | `/api/search` | alias of `recall` |
 | `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |

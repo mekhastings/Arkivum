@@ -45,7 +45,11 @@ CREATE TABLE IF NOT EXISTS memories (
   frequency INTEGER DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  ttl_seconds INTEGER
+  ttl_seconds INTEGER,
+  -- Phase 2: soft-delete tombstone (NULL = live; set = hidden from every
+  -- read path, restorable until the 90-day GC) + client-declared provenance.
+  deleted_at INTEGER,
+  harness TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(content, namespace, tier, tokenize='porter unicode61');
 CREATE TRIGGER IF NOT EXISTS memories_ai AFTER INSERT ON memories BEGIN

@@ -257,6 +257,9 @@ async def _sync_vec_table(db) -> int:
     cur = await db.execute(
         "SELECT rowid, vec FROM memories WHERE vec IS NOT NULL"
         + (" AND superseded_by IS NULL" if "superseded_by" in cols else "")
+        # Phase 2: tombstoned rows leave the ANN index on every resync (the
+        # restore endpoint re-adds them from the memories.vec ground truth).
+        + (" AND deleted_at IS NULL" if "deleted_at" in cols else "")
     )
     rows = await cur.fetchall()
     await db.execute(f"DELETE FROM {_VEC_TABLE}")
@@ -290,11 +293,14 @@ async def _vec_needs_resync(db) -> bool:
     cur = await db.execute("PRAGMA table_info(memories)")
     cols = [r[1] for r in await cur.fetchall()]
     sup = " AND superseded_by IS NULL" if "superseded_by" in cols else ""
+    # Phase 2: must mirror _sync_vec_table's exclusions exactly (superseded +
+    # tombstoned), or the counts never match and every cycle reports drift.
+    deleted = " AND deleted_at IS NULL" if "deleted_at" in cols else ""
     # Dimension filter keeps the comparison exact: _sync_vec_table skips
     # wrong-size blobs, so counting them as source rows would report drift
     # forever and resync every cycle.
     cur = await db.execute(
-        f"SELECT COUNT(*) FROM memories WHERE vec IS NOT NULL AND length(vec) = ?{sup}",
+        f"SELECT COUNT(*) FROM memories WHERE vec IS NOT NULL AND length(vec) = ?{sup}{deleted}",
         (_EMBED_DIM * 4,),
     )
     src = (await cur.fetchone())[0]
@@ -357,10 +363,22 @@ async def _drain_and_backfill() -> bool:
         if "vec" not in cols:
             return False
         wrote = False
-        # 1) drain the explicit pending queue
+        # 1) drain the explicit pending queue -- tombstoned rows are skipped
+        # (embedding them burns budget for rows no read path can surface) and
+        # their queue entries are pruned so ann_index_pending stays bounded;
+        # a later restore re-adds them via the backfill scan below.
+        del_join = ""
+        if "deleted_at" in cols:
+            await db.execute(
+                "DELETE FROM ann_index_pending WHERE id IN "
+                "(SELECT p.id FROM ann_index_pending p JOIN memories m ON m.id = p.id "
+                "WHERE m.deleted_at IS NOT NULL)"
+            )
+            await db.commit()
+            del_join = " AND m.deleted_at IS NULL"
         cur = await db.execute(
             "SELECT m.id, m.content FROM ann_index_pending p "
-            "JOIN memories m ON m.id = p.id ORDER BY p.created_at"
+            f"JOIN memories m ON m.id = p.id{del_join} ORDER BY p.created_at"
         )
         pending = await cur.fetchall()
         for start in range(0, len(pending), _BACKFILL_CHUNK):
@@ -380,10 +398,13 @@ async def _drain_and_backfill() -> bool:
             wrote = True
             await asyncio.sleep(0.2)
         # 2) restart-safe backfill: anything still missing a vector
+        # (superseded AND tombstoned rows are skipped -- embedding them burns
+        # the embedder budget for rows no read path can surface).
         sup_col = " AND superseded_by IS NULL" if "superseded_by" in cols else ""
+        del_col = " AND deleted_at IS NULL" if "deleted_at" in cols else ""
         while True:
             cur = await db.execute(
-                f"SELECT id, content FROM memories WHERE vec IS NULL{sup_col} "
+                f"SELECT id, content FROM memories WHERE vec IS NULL{sup_col}{del_col} "
                 "ORDER BY created_at LIMIT ?",
                 (_BACKFILL_CHUNK,),
             )
@@ -430,6 +451,13 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
             return 0
         if not await _ensure_vec_table(db):
             return 0
+        cols_cur = await db.execute("PRAGMA table_info(memories)")
+        mem_cols = [r[1] for r in await cols_cur.fetchall()]
+        # Phase 2: tombstoned rows are never merge-scan candidates or targets
+        # (guarded: deleted_at arrives with user_version=4, one generation
+        # after merge_suggestions/vec0).
+        del_col = " AND deleted_at IS NULL" if "deleted_at" in mem_cols else ""
+        del_sel = ",deleted_at" if "deleted_at" in mem_cols else ""
         # newest-first: fresh retains are scanned in the first chunk, so a new
         # near-dup is suggested within one cycle even on a big corpus.
         # The boundary is INCLUSIVE (>=): rows sharing the watermark's
@@ -447,7 +475,8 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
             if cursor is None:
                 cur = await db.execute(
                     "SELECT rowid, id, vec, namespace, created_at FROM memories "
-                    "WHERE vec IS NOT NULL AND superseded_by IS NULL AND created_at >= ? "
+                    "WHERE vec IS NOT NULL AND superseded_by IS NULL "
+                    f"AND created_at >= ?{del_col} "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (watermark, chunk_size),
                 )
@@ -455,7 +484,7 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                 cur = await db.execute(
                     "SELECT rowid, id, vec, namespace, created_at FROM memories "
                     "WHERE vec IS NOT NULL AND superseded_by IS NULL "
-                    "AND (created_at < ? OR (created_at = ? AND rowid < ?)) "
+                    f"AND (created_at < ? OR (created_at = ? AND rowid < ?)){del_col} "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?",
                     (cursor[0], cursor[0], cursor[1], chunk_size),
                 )
@@ -471,11 +500,13 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                     if nid == r["id"]:
                         continue
                     cur_n = await db.execute(
-                        "SELECT rowid, vec, namespace, superseded_by, created_at FROM memories WHERE id = ?",
+                        f"SELECT rowid, vec, namespace, superseded_by, created_at{del_sel} FROM memories WHERE id = ?",
                         (nid,),
                     )
                     n = await cur_n.fetchone()
                     if n is None or n["vec"] is None or n["superseded_by"] is not None:
+                        continue
+                    if del_sel and n["deleted_at"] is not None:
                         continue
                     if n["namespace"] != r["namespace"]:
                         continue
@@ -870,8 +901,12 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
         cols += ",hash_sha256"
         vals.append(h)
         sup_col = " AND superseded_by IS NULL" if "superseded_by" in mem_cols else ""
+        # Phase 2: tombstoned rows must not block a re-retain of the same
+        # content -- restoring the old row and inserting a fresh one are both
+        # legitimate, and the fresh insert wins by hash only among LIVE rows.
+        del_col = " AND deleted_at IS NULL" if "deleted_at" in mem_cols else ""
         cur_d = await db.execute(
-            f"SELECT id, tier FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col} LIMIT 1",
+            f"SELECT id, tier FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col}{del_col} LIMIT 1",
             (h, req.namespace),
         )
         dup = await cur_d.fetchone()
@@ -879,6 +914,10 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
             # additive "tier"/"redacted": stored tier of the existing row and
             # whether THIS request carried scrimmable secrets.
             return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True, "tier": dup["tier"], "redacted": redacted})
+    # Phase 2 provenance-lite: client-declared harness label, verbatim.
+    if "harness" in mem_cols and req.harness is not None:
+        cols += ",harness"
+        vals.append(req.harness)
     placeholders = ",".join("?" for _ in vals)
     await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
     # naive entity extraction for v1: hashtags and @mentions (scrirmed text)
@@ -939,6 +978,11 @@ async def recall(
     # Phase 1: superseded rows never surface (column exists post-migration)
     if hybrid_ready and "superseded_by" in mem_cols:
         sql += " AND m.superseded_by IS NULL"
+    # Phase 2: tombstoned rows never surface -- ALL read paths filter this
+    # (recall BM25 + ANN candidates, boot, graph/ego, export). Column is
+    # guarded: raw-SCHEMA test DBs predate user_version=4.
+    if "deleted_at" in mem_cols:
+        sql += " AND m.deleted_at IS NULL"
     # TTL expiry: hide expired working mems (created_at + ttl < now)
     sql += " AND (m.ttl_seconds IS NULL OR m.created_at + m.ttl_seconds > ?)"
     params.append(now_ts())
@@ -973,14 +1017,16 @@ async def recall(
         merged[r["id"]] = {"row": r, "bm25": r["rank"], "sim": None}
     if cand_ids:
         ph = ",".join("?" for _ in cand_ids)
-        # Belt-and-braces supersession filter on the ANN candidate path: the
-        # merge endpoint also deletes the row's vec entry immediately, but a
-        # stale vec0 row must never surface a superseded memory.
+        # Belt-and-braces supersession + tombstone filter on the ANN candidate
+        # path: the merge/delete endpoints also drop the row's vec entry
+        # immediately, but a stale vec0 row must never surface a superseded
+        # or tombstoned memory (plan Phase 2 step 3).
         sup_filter = " AND m.superseded_by IS NULL" if "superseded_by" in mem_cols else ""
+        del_filter = " AND m.deleted_at IS NULL" if "deleted_at" in mem_cols else ""
         cur = await db.execute(
             f"SELECT m.id, m.tier, m.namespace, m.agent, m.kind, m.content, m.metadata_json, "
             f"m.importance, m.created_at, m.updated_at, m.vec, m.ttl_seconds "
-            f"FROM memories m WHERE m.id IN ({ph}){sup_filter}",
+            f"FROM memories m WHERE m.id IN ({ph}){sup_filter}{del_filter}",
             cand_ids,
         )
         now = now_ts()
@@ -1059,6 +1105,9 @@ async def boot(
     params.append(now)
     if "superseded_by" in cols:
         sql += " AND m.superseded_by IS NULL"
+    # Phase 2: tombstoned rows are excluded from session bootstrap.
+    if "deleted_at" in cols:
+        sql += " AND m.deleted_at IS NULL"
     cur = await db.execute(sql, params)
     rows = await cur.fetchall()
 
@@ -1097,12 +1146,17 @@ async def feedback(
     key = (ip, req.memory_id, hour)
     if key in _feedback_seen:
         return {"status": "duplicate", "memory_id": req.memory_id}
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    _mem_cols = [r[1] for r in await cols_cur.fetchall()]
+    del_guard = " AND deleted_at IS NULL" if "deleted_at" in _mem_cols else ""
     cur = await db.execute(
         "UPDATE memories SET importance = MIN(1.0, MAX(0.0, COALESCE(importance, 0.5) + ?)), "
-        "updated_at = ? WHERE id = ?",
+        f"updated_at = ? WHERE id = ?{del_guard}",
         (0.05 * req.score, now_ts(), req.memory_id),
     )
     if cur.rowcount == 0:
+        # tombstoned rows behave as absent (same 404 as unknown ids -- no
+        # id-existence oracle on deleted rows).
         raise HTTPException(status_code=404, detail="memory not found")
     _feedback_seen[key] = hour  # record only after the update landed
     # bound memory: drop buckets older than 24h once the table grows
@@ -1129,12 +1183,21 @@ async def merge_memories(req: MergeRequest, db: aiosqlite.Connection = Depends(g
         # self-merge would set superseded_by = own id, silently hiding the
         # memory from recall (excluded by superseded_by IS NULL).
         raise HTTPException(status_code=400, detail="old_id and new_id must differ")
+    del_col = ", deleted_at" if "deleted_at" in cols else ""
     cur = await db.execute(
-        "SELECT id, namespace, superseded_by FROM memories WHERE id IN (?, ?)",
+        f"SELECT id, namespace, superseded_by{del_col} FROM memories WHERE id IN (?, ?)",
         (req.old_id, req.new_id),
     )
     rows = {r["id"]: r for r in await cur.fetchall()}
     if req.old_id not in rows or req.new_id not in rows:
+        raise HTTPException(status_code=404, detail="memory not found")
+    if del_col and (
+        rows[req.old_id]["deleted_at"] is not None
+        or rows[req.new_id]["deleted_at"] is not None
+    ):
+        # Phase 2: tombstoned ids behave as absent. Merging with a tombstoned
+        # canonical would hide the old row from every read path with no undo
+        # (recall excludes superseded rows), so refuse.
         raise HTTPException(status_code=404, detail="memory not found")
     if rows[req.old_id]["namespace"] != rows[req.new_id]["namespace"]:
         raise HTTPException(status_code=409, detail="cross-namespace merge refused")
@@ -1172,33 +1235,59 @@ async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[T
 
 @app.delete("/api/memories/{memory_id}", dependencies=[Depends(require_api_key)])
 async def delete_memory(memory_id: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
-    """Hard delete by id -- the cleanup path for test/leaked rows and anything
-    that must not survive (merge only supersedes; recall then hides the row but
-    the data stays on disk).
+    """Soft delete (Phase 2 tombstone): stamps deleted_at and purges nothing.
 
-    Purges, in one commit: the memories row (the memories_ad trigger removes
-    its FTS entry; hash_sha256 lives on the row so exact-dedup forgets it),
-    entity back-references (FK ON DELETE SET NULL handles this when the
-    foreign_keys pragma applied -- the explicit UPDATE is belt-and-braces for
-    connections where it silently failed), and any merge_suggestions touching
-    the id. The vec0 vector is deleted right after, keyed by the pre-delete
-    rowid; if that fails, the next maintenance resync drops the orphan anyway.
+    Response shape is unchanged ({"status": "deleted", "id"}). The row is
+    hidden from EVERY read path (recall BM25 + ANN candidates, boot,
+    graph/ego, export) and restorable via POST /api/restore/{id} inside the
+    90-day window; after that the nightly GC hard-deletes it
+    (ark_memory.tombstone_gc). The row (and its FTS entry) survives, so FTS
+    stays consistent by construction -- visibility is the read filters' job.
 
-    Rows that superseded THIS one keep a dangling superseded_by -- they were
-    already hidden from recall, so visibility is unchanged."""
-    cur = await db.execute("SELECT rowid FROM memories WHERE id = ?", (memory_id,))
-    row = await cur.fetchone()
-    if row is None:
-        raise HTTPException(status_code=404, detail="memory not found")
-    memory_rowid = row[0]
-    await db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-    await db.execute("UPDATE entities SET memory_id = NULL WHERE memory_id = ?", (memory_id,))
-    if await _table_exists(db, "merge_suggestions"):
-        await db.execute(
-            "DELETE FROM merge_suggestions WHERE old_id = ? OR new_id = ?",
-            (memory_id, memory_id),
+    The vec0 entry is dropped right away, keyed by the rowid (belt-and-braces
+    ANN tombstone exclusion also lives in the recall candidate filter).
+    Entities and merge_suggestions survive the tombstone for provenance;
+    graph/ego filters entities of tombstoned memories at read time.
+
+    A pre-migration DB without the deleted_at column falls back to the legacy
+    hard-delete purge (row, entities, merge_suggestions) so old deployments
+    keep their behavior."""
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    mem_cols = [r[1] for r in await cols_cur.fetchall()]
+    if "deleted_at" not in mem_cols:
+        # Legacy hard-delete fallback (pre-user_version=4 DB).
+        cur = await db.execute("SELECT rowid FROM memories WHERE id = ?", (memory_id,))
+        row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="memory not found")
+        memory_rowid = row[0]
+        await db.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        await db.execute("UPDATE entities SET memory_id = NULL WHERE memory_id = ?", (memory_id,))
+        if await _table_exists(db, "merge_suggestions"):
+            await db.execute(
+                "DELETE FROM merge_suggestions WHERE old_id = ? OR new_id = ?",
+                (memory_id, memory_id),
+            )
+        await db.commit()
+    else:
+        # Tombstone path. Double-delete: the row is no longer live => 404
+        # (unchanged contract). Exact-dedup ignores tombstoned hashes, so a
+        # re-retain of the same content inserts a fresh row.
+        cur = await db.execute(
+            "SELECT rowid FROM memories WHERE id = ? AND deleted_at IS NULL",
+            (memory_id,),
         )
-    await db.commit()
+        row = await cur.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="memory not found")
+        memory_rowid = row[0]
+        ts = now_ts()
+        await db.execute(
+            "UPDATE memories SET deleted_at = ?, updated_at = ? "
+            "WHERE id = ? AND deleted_at IS NULL",
+            (ts, ts, memory_id),
+        )
+        await db.commit()
     # Best-effort vec0 cleanup keyed by the pre-delete rowid. The row is
     # already committed gone -- a cleanup failure must NOT turn the response
     # into a 500 for a delete that succeeded (live 2026-12-07: returned 500
@@ -1217,6 +1306,41 @@ async def delete_memory(memory_id: str, db: aiosqlite.Connection = Depends(get_d
             "vec0 cleanup after delete %s failed (%s); resync will heal", memory_id, exc
         )
     return {"status": "deleted", "id": memory_id}
+
+
+# Phase 2: 90-day restore window -- single source of truth shared with the
+# nightly GC (tombstone_gc is stdlib-only, so this mid-file import is
+# cycle-free and keeps cron/module/server aligned on one number).
+from ark_memory.tombstone_gc import TOMBSTONE_MAX_AGE_S as _TOMBSTONE_RESTORE_WINDOW_S  # noqa: E402
+
+
+@app.post("/api/restore/{memory_id}", dependencies=[Depends(require_api_key)])
+async def restore_memory(memory_id: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    """Clear a tombstone inside the 90-day window; outside it, 404.
+
+    The row keeps its content, FTS entry, entities, and memories.vec BLOB
+    (soft delete never touched them), so restore is one UPDATE. The vec0
+    index entry was dropped at delete time; the maintenance wake below makes
+    the next resync re-add it from the memories.vec ground truth. Unknown id,
+    live (never deleted) id, and expired tombstone all 404 -- same shape as
+    the delete endpoint's not-found."""
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    mem_cols = [r[1] for r in await cols_cur.fetchall()]
+    if "deleted_at" not in mem_cols:
+        raise HTTPException(status_code=404, detail="memory not found")
+    cutoff = now_ts() - _TOMBSTONE_RESTORE_WINDOW_S
+    cur = await db.execute(
+        "UPDATE memories SET deleted_at = NULL, updated_at = ? "
+        "WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at >= ?",
+        (now_ts(), memory_id, cutoff),
+    )
+    if cur.rowcount == 0:
+        raise HTTPException(status_code=404, detail="memory not found or tombstone expired")
+    await db.commit()
+    global _maintenance_wake
+    if _maintenance_wake is not None:
+        _maintenance_wake.set()  # re-add the vec entry on the next resync
+    return {"status": "restored", "id": memory_id}
 
 
 @app.post("/api/admin/reindex", dependencies=[Depends(require_api_key)])
@@ -1257,14 +1381,33 @@ async def graph_ego(
     min_weight: float = Query(default=0.0, ge=0.0),
     db: aiosqlite.Connection = Depends(get_db),  # type: ignore
 ):
-    # verify center exists
-    cur = await db.execute("SELECT id FROM entities WHERE id = ?", (center,))
+    # Phase 2: entities derived from tombstoned memories never appear in the
+    # graph window, and a center whose source memory is tombstoned is treated
+    # as not-found -- tombstoned rows are absent everywhere. Entity rows
+    # survive soft-delete (provenance + FK hygiene), so this read-path filter
+    # is the leak guard for graph/ego.
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    _mem_cols = [r[1] for r in await cols_cur.fetchall()]
+    _has_del = "deleted_at" in _mem_cols
+    center_sql = "SELECT 1 FROM entities WHERE id = ?"
+    if _has_del:
+        center_sql += (
+            " AND (memory_id IS NULL OR NOT EXISTS "
+            "(SELECT 1 FROM memories m WHERE m.id = entities.memory_id "
+            "AND m.deleted_at IS NOT NULL))"
+        )
+    cur = await db.execute(center_sql, (center,))
     if not await cur.fetchone():
         raise HTTPException(status_code=404, detail="center not found")
     # BFS windowed via recursive CTE on graph hops
     # weight filter in edge traversal
     # order final nodes by max edge weight along path desc to keep limit deterministic
     ns_filter_nodes = " AND e.namespace = ? " if namespace else ""
+    tomb_filter = (
+        " AND (e.memory_id IS NULL OR NOT EXISTS "
+        "(SELECT 1 FROM memories m WHERE m.id = e.memory_id AND m.deleted_at IS NOT NULL))"
+        if _has_del else ""
+    )
     # Build hop expansion: start at center, UNION traverse links both directions (undirected for UI)
     # Keep directed src->dst for now; expand both directions via UNION
     sql = f"""
@@ -1288,7 +1431,7 @@ async def graph_ego(
     SELECT e.id, e.label, e.type, e.namespace, dn.depth, dn.best_weight
     FROM distinct_nodes dn
     JOIN entities e ON e.id = dn.id
-    WHERE 1=1 {ns_filter_nodes}
+    WHERE 1=1 {ns_filter_nodes}{tomb_filter}
     ORDER BY dn.depth ASC, dn.best_weight DESC
     LIMIT ?
     """
@@ -1320,17 +1463,22 @@ async def get_stats(db=Depends(get_db)):
     try:
         stats = {}
 
-        query_tier_ns = """
+        # Phase 2: stats count LIVE rows only -- tombstones are invisible on
+        # every content surface, so counting them here would be confusing.
+        cols_cur = await db.execute("PRAGMA table_info(memories)")
+        _del = (" WHERE m.deleted_at IS NULL"
+                if "deleted_at" in [r[1] for r in await cols_cur.fetchall()] else "")
+        query_tier_ns = f"""
             SELECT m.tier, COALESCE(m.namespace, 'unknown') as ns, COUNT(*) count
-            FROM memories AS m GROUP BY m.tier, COALESCE(m.namespace, 'unknown');
+            FROM memories AS m{_del} GROUP BY m.tier, COALESCE(m.namespace, 'unknown');
         """
         cur = await db.execute(query_tier_ns)
         tier_data = await cur.fetchall()
         stats['tier_counts'] = [dict(row) for row in tier_data]
 
-        query_agents = """
+        query_agents = f"""
             SELECT COALESCE(agent,'Unknown') as a, COUNT(*)
-            FROM memories m GROUP BY agent;
+            FROM memories m{_del} GROUP BY agent;
         """
         cur2 = await db.execute(query_agents)
         agent_data = await cur2.fetchall()
@@ -1344,9 +1492,12 @@ async def get_stats(db=Depends(get_db)):
 
 @app.get("/api/stats/timeline", dependencies=[Depends(require_api_key)])
 async def get_timeline(db=Depends(get_db)):
-    cur = await db.execute("""
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    _del = (" WHERE deleted_at IS NULL"
+            if "deleted_at" in [r[1] for r in await cols_cur.fetchall()] else "")
+    cur = await db.execute(f"""
         SELECT strftime('%Y-%m-%d', datetime(created_at, 'unixepoch')) as day, COUNT(*)
-        FROM memories GROUP BY day ORDER BY day DESC LIMIT 30;
+        FROM memories{_del} GROUP BY day ORDER BY day DESC LIMIT 30;
     """)
     return {"timeline": [dict(row) for row in await cur.fetchall()]}
 
@@ -1414,10 +1565,27 @@ async def reflect_list(namespace: Optional[str] = None, db=Depends(get_db)):  # 
 
 @app.get("/export", dependencies=[Depends(require_api_key)])  # F1: full snapshot is not public data
 async def export_snapshot(namespace: Optional[str] = None, format: str = Query(default="json", pattern="^(json|md)$"), db=Depends(get_db)):  # type: ignore
-    sql = "SELECT * FROM memories"
+    # Phase 2: export snapshots LIVE memories only -- tombstones are not
+    # content (the 90-day restore window + pre-delete snapshots are the
+    # recovery story). The explicit column list picks up deleted_at/harness
+    # additively and excludes the vec BLOB (bytes are not JSON-serializable).
+    cols_cur = await db.execute("PRAGMA table_info(memories)")
+    mem_cols = [r[1] for r in await cols_cur.fetchall()]
+    where: list = []
+    if "deleted_at" in mem_cols:
+        where.append("deleted_at IS NULL")
+    if namespace:
+        where.append("namespace = ?")
+    # P1 fix (confirmed live 2026-12-07): SELECT * on a migrated DB drags the
+    # vec BLOB into json.dumps -> TypeError -> 500 once any row has a vector.
+    # vec is index state, not content: snapshots don't need it, and the
+    # backfill/resync rebuilds it.
+    export_cols = [c for c in mem_cols if c != "vec"]
+    sql = f"SELECT {', '.join(export_cols)} FROM memories"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     params: list = []
     if namespace:
-        sql += " WHERE namespace = ?"
         params.append(namespace)
     sql += " ORDER BY created_at ASC"
     cur = await db.execute(sql, params)
