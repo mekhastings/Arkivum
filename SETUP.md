@@ -1,42 +1,103 @@
-# memory-server manual one-time setup (needed before CI deploy)
+# memory-server setup & operations — ark-memory
 
-`ark_memory` deploy `X Process completed with exit code 127` because `python3.12-venv` missing and runner cannot `sudo`.
+v4.2 (hybrid BM25 + ANN recall, delete API) is live on memory-server and the deploy
+pipeline is fully automated. This doc records what is already in place and the
+two short manual steps that remain: the API-key enforcement flip and housekeeping.
 
-Run once over `ssh service-user@memory-server`:
+## What is already running (verified 2026-12-07)
+
+- `ark-memory.service` runs the latest `main`; `healthz` OK, 40 memories,
+  40/40 vectors in sync (`memory_vec_idx` == `memories`), delete API live, and
+  the legacy pre-`8af95fb` FTS `'delete'` triggers are repaired at startup.
+- The server is currently in **open mode** (no `ARK_API_KEY` in its environment),
+  so every `/api/*` route answers without a key until the flip in step 1 below.
+- Embeddings: `embeddinggemma-300m-Q4_0` via llama-swap at
+  `http://127.0.0.1:8080/v1/embeddings` (OpenAI `/v1/embeddings` protocol,
+  `ARK_EMBED_MODEL` names the alias). The circuit breaker falls back to BM25-only
+  if the embedder is cold or unreachable; `ARK_EMBEDDING_URL` is only needed to
+  override the default.
+
+## Automated deploy pipeline (no manual restarts for code)
+
+`.github/workflows/ci.yml` on every push to `main`: rsyncs the repo to
+`/opt/ark-memory`, rebuilds `/opt/ark-memory/.venv`, runs a sqlite-vec smoke
+test, then does an **explicit** `systemctl enable` + `systemctl restart` (the old
+`enable --now || restart` was a no-op on a running service). The job fails loudly
+if `ActiveEnterTimestamp` is unchanged after the restart, or if `/api/boot` still
+404s — a silent stale deploy shows as red CI. A `401` from `/api/boot` is
+accepted (it means the API-key gate is on).
+
+## sudoers grants (already in place)
+
+- `/etc/sudoers.d/ark-memory-restart` — `NOPASSWD: systemctl restart
+  ark-memory.service` for `bench-readonly` and `service-user` (both `/usr/bin` and
+  `/bin` paths). Lets CI and remote probes restart the service.
+- `/etc/sudoers.d/ark-memory` (Sep 1) — covers `service-user`'s other `systemctl`
+  ops (stop/start, needed for the housekeeping below).
+
+## Manual step 1 — API-key enforcement flip
+
+Clients already carry the key: the opencode `ark-memory-local` MCP env sets
+`ARK_API_KEY`, and `hook.py` / `mcp.py` send it as `X-API-Key`. The secret is
+**never committed** (the repo is public); it lives only in client configs and in
+the root-owned env file below. Run as root (or `sudo`) on memory-server — replace
+`<shared secret>` with the key already present in `opencode.jsonc`:
 
 ```bash
-sudo apt update && sudo apt install -y python3.12-venv rsync
-sudo mkdir -p /opt/ark-memory /var/backups/ark-memory
-sudo chown -R service-user:service-user /opt/ark-memory /var/backups/ark-memory
-# optional for passwordless deploy (otherwise run deploy manually)
-sudo visudo
-# add: service-user ALL=(ALL) NOPASSWD: /usr/bin/apt-get, /bin/systemctl, /usr/bin/rsync, /bin/cp, /usr/bin/apt
+sudo install -d -m 0755 -o root -g root /etc/ark-memory
+sudo tee /etc/ark-memory/ark-memory.env >/dev/null <<'EOF'
+ARK_API_KEY=<shared secret>
+EOF
+sudo chown root:root /etc/ark-memory/ark-memory.env
+sudo chmod 0640 /etc/ark-memory/ark-memory.env
+# systemd reads EnvironmentFile as root at start; restart to flip enforcement:
+sudo systemctl restart ark-memory.service
+# verify: no key -> 401, with key -> 200
+curl -s -o /dev/null -w 'no-key %{http_code}\n' 'http://127.0.0.1:8765/api/boot?limit=1'
+curl -s -o /dev/null -w 'key    %{http_code}\n' -H "X-API-Key: <shared secret>" 'http://127.0.0.1:8765/api/boot?limit=1'
 ```
 
-Then `Actions -> ci` will succeed: test (1m18s) -> deploy-memory-server rsyncs to /opt/ark-memory and enables ark-memory.service on 127.0.0.1:8765.
-Memory usable immediately (FTS5 BM25 + BFS windowed graph) before windows llamacpp; reflect stays 202 queued until windows box healthy.
+The unit already has `EnvironmentFile=-/etc/ark-memory/ark-memory.env` (the `-`
+prefix keeps the service starting while the file is absent), so no unit change is
+needed. To rotate the key later, edit the env file and restart.
 
-## Current state (2026-12-06, v4.2 sqlite-vec)
+## Manual step 2 — housekeeping
 
-The one-time setup above is complete (venv exists, service running). Since then:
+Both need `service-user` (the DB owner) and write access to `/opt/ark-memory`.
 
-- CI (.github/workflows/ci.yml) rsyncs main to /opt/ark-memory, rebuilds
-  /opt/ark-memory/.venv, and attempts systemctl restart on every push to main.
-  v4.2 dependencies (sqlite-vec>=0.1.9, wheel-only, no compiler, no
-  python3.12-dev) are installed by CI; annoy is gone (abandoned upstream) --
-  nothing to uninstall. ARK_ANN_PATH and memory.ann are obsolete.
-- The deploy job now fails loudly if /api/boot is still 404 after the restart
-  attempt -- a silent no-op deploy (sudo unavailable) shows as red CI, not
-  green.
-- Remaining manual steps for full v4.2 activation:
-  1. Provision /etc/ark-memory/ark-memory.env (root:root, mode 0640) with
-     ARK_API_KEY=<shared secret>. Clients must carry the key BEFORE the
-     restart flips enforcement. ARK_EMBEDDING_URL defaults to
-     http://127.0.0.1:8080 in code; set it only to override. Embeddings
-     use the OpenAI /v1/embeddings protocol; ARK_EMBED_MODEL (default
-     embeddinggemma-300m-Q4_0) names the llama-swap alias to load.
-  2. Either grant the runner restart rights (sudoers NOPASSWD for
-     /bin/systemctl restart ark-memory.service) or run
-     sudo systemctl restart ark-memory.service manually after the next deploy.
-- Live DB migrates user_version 2 -> 3 automatically at first boot of the new
-  code (additive, single transaction).
+### a) one-off: rebuild the DB with `auto_vacuum=FULL`
+
+SQLite cannot change `auto_vacuum` after tables exist, so the live DB is
+copy-and-rebuilt once (row counts verified before the swap; original kept as
+`memory.db.pre-autovac.bak`):
+
+```bash
+cd /opt/ark-memory
+sudo systemctl stop ark-memory.service
+.venv/bin/python scripts/enable_auto_vacuum.py memory.db          # dry run -> memory.db.new
+.venv/bin/python scripts/enable_auto_vacuum.py memory.db --yes    # verify + atomic swap
+sudo systemctl start ark-memory.service
+sqlite3 memory.db 'PRAGMA auto_vacuum;'   # expect 2 (FULL)
+```
+
+### b) nightly maintenance cron
+
+`scripts/nightly_maintenance.py` (stdlib-only) purges expired TTL rows, rebuilds
+`memories_fts`, and checkpoints the WAL. The 6h `incremental_vacuum` pacing
+already lives in the server's asyncio loop; this is the nightly-only part.
+`cron` is active on the box. Add to `service-user`'s crontab (`crontab -e`):
+
+```cron
+15 3 * * * cd /opt/ark-memory && .venv/bin/python scripts/nightly_maintenance.py >> /tmp/ark-nightly.log 2>&1
+```
+
+(Or a root-owned `/etc/cron.d/ark-memory` file with a `service-user` user field.)
+
+## Verification snapshot
+
+```bash
+curl -s http://127.0.0.1:8765/healthz          # {"status":"ok",...}
+curl -s http://127.0.0.1:8765/api/stats        # tier_counts sum = memory total
+systemctl show ark-memory -p ActiveEnterTimestamp
+sqlite3 /opt/ark-memory/memory.db 'SELECT COUNT(*) FROM memories; PRAGMA user_version;'
+```
