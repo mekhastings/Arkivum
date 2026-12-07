@@ -92,6 +92,12 @@ jobs:
           timeout 5 sudo -u service-user bash -c 'cd /opt/ark-memory && /opt/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info' 2>&1 | head -40 || true
           curl -s http://127.0.0.1:8766/healthz 2>&1 | head -5 || echo "manual 8766 not up (expected if timeout)"
           echo "=== systemd ==="
+          # Capture the activation timestamp BEFORE the restart attempt: if it
+          # is unchanged afterwards, the restart did not happen and the running
+          # process is stale -- regardless of which code revision /healthz or
+          # /api/boot would report. (Green-CI-but-stale caught 2026-12-07.)
+          BEFORE_TS=$(systemctl show ark-memory -p ActiveEnterTimestamp --value 2>/dev/null || true)
+          echo "active-enter before restart: ${BEFORE_TS:-<none>}"
           sudo -n cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
           cat /etc/systemd/system/ark-memory.service
           sudo -n systemctl daemon-reload || true
@@ -110,6 +116,14 @@ jobs:
           echo "=== pytest on /srv ==="
           /opt/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true
           echo "=== verify new code is live ==="
+          # Revision-agnostic staleness check: a blocked restart leaves
+          # ActiveEnterTimestamp unchanged even when the endpoint probe below
+          # would pass (an older-but-post-v4.1 process answers 200).
+          AFTER_TS=$(systemctl show ark-memory -p ActiveEnterTimestamp --value 2>/dev/null || true)
+          if [ -n "$BEFORE_TS" ] && [ "$BEFORE_TS" = "$AFTER_TS" ]; then
+            echo "::error::service did not restart (ActiveEnterTimestamp unchanged: $AFTER_TS) -- running process is stale; grant runner sudoers NOPASSWD for 'systemctl restart ark-memory.service' or restart manually"
+            exit 1
+          fi
           # Fail loudly: a silent no-op deploy (sudo restart unavailable) used
           # to show as green CI while the old process kept serving (Dec 3-6 gap).
           # /api/boot exists only in post-v4.1 code, so 404 means old process.
