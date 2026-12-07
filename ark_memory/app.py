@@ -76,6 +76,40 @@ _MAINT_INTERVAL = 900.0     # drain + vec resync + dedup scan every 15 min
 _MERGE_SIM_THRESHOLD = 0.97   # validated on the 200-row sample corpus (plan Phase 4)
 _MERGE_SCAN_K = 4             # ANN neighbors examined per row (self + 3)
 
+# Phase 4: contradiction detection extends the near-dup scan with an inverted
+# band: same namespace, cosine HIGH (>= floor but below the dup threshold)
+# yet lexical overlap LOW (FTS5/BM25 finds no token of one side in the other).
+# Advisory rows only -- same human-in-the-loop invariant as merge suggestions.
+_MERGE_SIM_FLOOR = 0.85       # contradiction band lower bound (pinned in plan Phase 4)
+_CONTRA_MIN_CONTENT = 40      # chars; below this the lexical test is meaningless (pinned)
+# Fixture-tuned: English function words carry no topic signal, so two
+# contradictory memories that merely share "the"/"on"/"and" are NOT
+# lexically overlapping. Numeric tokens are kept (ports, dates, versions
+# are exactly where contradictions show).
+_STOPWORDS = frozenset(
+    """a an the and or but if then else for of to in on at by with from as is
+    are was were be been being it its this that these those there here which
+    who whom what when where why how all any both each few more most other
+    some such no nor not only own same so than too very can will just should
+    now do does did done into over under about after before between during
+    per via once up down out off again further once""".split()
+)
+
+
+def _load_decay_rate() -> float:
+    """Phase 4: wires the previously-dead decay_rate from
+    heuristics_config.json into boot ranking. Any missing/unreadable/
+    out-of-range value falls back to 0.95 (the shipped default)."""
+    try:
+        cfg = json.loads(Path(__file__).with_name("heuristics_config.json").read_text(encoding="utf-8"))
+        rate = float(cfg.get("decay_rate", 0.95))
+        return rate if 0.0 < rate <= 1.0 else 0.95
+    except Exception:
+        return 0.95
+
+
+_DECAY_RATE = _load_decay_rate()
+
 _embed_state = {"failures": 0, "open_until": 0.0}
 _embed_client = None
 _feedback_seen: dict = {}  # (client_ip, memory_id, hour_bucket) -> hour; dedups re-votes
@@ -432,13 +466,51 @@ async def _table_exists(db, name: str) -> bool:
     return await cur.fetchone() is not None
 
 
+async def _fts_pair_overlap(db, content: str, target_rowid: int) -> "bool | None":
+    """Lexical-overlap test for the contradiction band: True when FTS5/BM25
+    finds ANY sanitized token of `content` in the FTS mirror row of
+    target_rowid (memories_fts rowids mirror memories rowids via triggers).
+    OR semantics on purpose: AND over a full content string would report
+    'no overlap' for nearly every pair. Stopwords are filtered first --
+    shared function words are not topic overlap (fixture-tuned).
+    Tri-state: True = overlap found (do not flag); False = genuinely no
+    shared token (flag candidate); None = no evidence (FTS table absent or
+    query failed) -- callers MUST suppress on None, so an FTS outage can
+    never manufacture suggestions. MATCH spans the FTS mirror's
+    content+namespace+tier columns, so a token hitting namespace/tier counts
+    as overlap -- suppresses contradictions (safe direction)."""
+    if not await _table_exists(db, "memories_fts"):
+        return None
+    toks = [
+        t for t in re.findall(r"[A-Za-z0-9_\-]+", (content or "").lower())
+        if t not in _STOPWORDS
+    ]
+    if not toks:
+        # Nothing but stopwords: no topic tokens to overlap on at all.
+        return False
+    # Cap bounds query size; a shared token past the cap is invisible
+    # (biases toward flagging on very long contents; memories are short
+    # in practice).
+    q = " OR ".join(f'"{t}"' for t in toks[:64])
+    try:
+        cur = await db.execute(
+            "SELECT 1 FROM memories_fts WHERE memories_fts MATCH ? AND rowid = ? LIMIT 1",
+            (q, target_rowid),
+        )
+        return (await cur.fetchone()) is not None
+    except Exception:
+        return None
+
+
 async def _dedup_scan(chunk_size: int = 64) -> int:
     """Phase 4 near-dup scan. For each indexed row (newest first), vec0 KNN
     top-k narrows candidates; exact cosine from SQLite BLOBs decides (the KNN
     metric is only for narrowing). Same-namespace + not-superseded pairs at
     or above _MERGE_SIM_THRESHOLD persist an advisory merge_suggestions row
-    (INSERT OR IGNORE; old/new canonicalized by created_at). Suggestions are
-    never auto-applied -- only an explicit merge call sets superseded_by.
+    (INSERT OR IGNORE; old/new canonicalized by created_at). Phase 4 adds the
+    contradiction band: pairs with cosine in [_MERGE_SIM_FLOOR, _MERGE_SIM_THRESHOLD)
+    and zero FTS lexical overlap persist kind='contradiction' suggestions.
+    Suggestions are never auto-applied -- only an explicit merge call sets superseded_by.
     Paced chunks with sleeps keep recall p95 flat. Returns rows inserted."""
     db_path = get_db_path()
     global _dedup_watermark
@@ -453,6 +525,9 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
             return 0
         cols_cur = await db.execute("PRAGMA table_info(memories)")
         mem_cols = [r[1] for r in await cols_cur.fetchall()]
+        sugg_cur = await db.execute("PRAGMA table_info(merge_suggestions)")
+        sugg_cols = [r[1] for r in await sugg_cur.fetchall()]
+        has_kind = "kind" in sugg_cols
         # Phase 2: tombstoned rows are never merge-scan candidates or targets
         # (guarded: deleted_at arrives with user_version=4, one generation
         # after merge_suggestions/vec0).
@@ -474,7 +549,7 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
         while True:
             if cursor is None:
                 cur = await db.execute(
-                    "SELECT rowid, id, vec, namespace, created_at FROM memories "
+                    "SELECT rowid, id, vec, namespace, created_at, content FROM memories "
                     "WHERE vec IS NOT NULL AND superseded_by IS NULL "
                     f"AND created_at >= ?{del_col} "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?",
@@ -482,7 +557,7 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                 )
             else:
                 cur = await db.execute(
-                    "SELECT rowid, id, vec, namespace, created_at FROM memories "
+                    "SELECT rowid, id, vec, namespace, created_at, content FROM memories "
                     "WHERE vec IS NOT NULL AND superseded_by IS NULL "
                     f"AND (created_at < ? OR (created_at = ? AND rowid < ?)){del_col} "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?",
@@ -500,7 +575,7 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                     if nid == r["id"]:
                         continue
                     cur_n = await db.execute(
-                        f"SELECT rowid, vec, namespace, superseded_by, created_at{del_sel} FROM memories WHERE id = ?",
+                        f"SELECT rowid, vec, namespace, superseded_by, content, created_at{del_sel} FROM memories WHERE id = ?",
                         (nid,),
                     )
                     n = await cur_n.fetchone()
@@ -511,19 +586,41 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
                     if n["namespace"] != r["namespace"]:
                         continue
                     sim = _cosine(vec, _blob_to_vec(n["vec"]))
-                    if sim < _MERGE_SIM_THRESHOLD:
+                    if sim < _MERGE_SIM_FLOOR:
                         continue
+                    kind = "dup"
+                    if sim < _MERGE_SIM_THRESHOLD:
+                        # Phase 4 inverted band: high cosine + zero lexical
+                        # overlap between the pair is a suspect contradiction;
+                        # anything lexical keeps it a plain near-dup non-issue
+                        # (below the dup threshold it is not suggested at all).
+                        if (
+                            len(r["content"] or "") < _CONTRA_MIN_CONTENT
+                            or len(n["content"] or "") < _CONTRA_MIN_CONTENT
+                        ):
+                            continue
+                        overlap = await _fts_pair_overlap(db, r["content"], n["rowid"])
+                        if overlap is not False:  # True (overlap) or None (no evidence): never flag
+                            continue
+                        kind = "contradiction"
                     # canonicalize old/new by (created_at, rowid): rowid breaks
                     # same-second ties deterministically (lower rowid = inserted
                     # first = old), independent of scan iteration order.
                     r_key = (r["created_at"], r["rowid"])
                     n_key = (n["created_at"], n["rowid"])
                     old_id, new_id = (r["id"], nid) if r_key <= n_key else (nid, r["id"])
-                    cur_i = await db.execute(
-                        "INSERT OR IGNORE INTO merge_suggestions(old_id, new_id, namespace, similarity, created_at) "
-                        "VALUES (?,?,?,?,?)",
-                        (old_id, new_id, r["namespace"], sim, now_ts()),
-                    )
+                    if has_kind:
+                        cur_i = await db.execute(
+                            "INSERT OR IGNORE INTO merge_suggestions(old_id, new_id, namespace, similarity, kind, created_at) "
+                            "VALUES (?,?,?,?,?,?)",
+                            (old_id, new_id, r["namespace"], sim, kind, now_ts()),
+                        )
+                    else:
+                        cur_i = await db.execute(
+                            "INSERT OR IGNORE INTO merge_suggestions(old_id, new_id, namespace, similarity, created_at) "
+                            "VALUES (?,?,?,?,?)",
+                            (old_id, new_id, r["namespace"], sim, now_ts()),
+                        )
                     inserted += cur_i.rowcount or 0
             # commit per chunk: sqlite3 implicit transactions roll back on
             # close without commit, and pacing means a mid-loop failure must
@@ -550,10 +647,13 @@ async def _merge_annotation(db, results: list) -> list:
         return results
     if not await _table_exists(db, "merge_suggestions"):
         return results
+    sugg_cur = await db.execute("PRAGMA table_info(merge_suggestions)")
+    sugg_cols = [r[1] for r in await sugg_cur.fetchall()]
+    kind_sel = ",kind" if "kind" in sugg_cols else ""
     ids = [r["id"] for r in results]
     ph = ",".join("?" for _ in ids)
     cur = await db.execute(
-        f"SELECT id, old_id, new_id, namespace, similarity FROM merge_suggestions "
+        f"SELECT id, old_id, new_id, namespace, similarity{kind_sel} FROM merge_suggestions "
         f"WHERE status = 'pending' AND (old_id IN ({ph}) OR new_id IN ({ph})) "
         f"ORDER BY similarity DESC LIMIT 1",
         ids + ids,
@@ -569,6 +669,7 @@ async def _merge_annotation(db, results: list) -> list:
             "new_id": s["new_id"],
             "namespace": s["namespace"],
             "similarity": s["similarity"],
+            **({"kind": s["kind"]} if kind_sel else {}),
         },
     )
     return results
@@ -1127,8 +1228,6 @@ async def boot(
     No embedding, no FTS - pure SQL + in-process sort, sub-100ms on an empty
     DB. Namespace-scoped, tier/TTL filtered, superseded rows excluded.
     """
-    import math
-
     cols_cur = await db.execute("PRAGMA table_info(memories)")
     cols = [r[1] for r in await cols_cur.fetchall()]
     now = now_ts()
@@ -1156,7 +1255,10 @@ async def boot(
     def _score(r) -> float:
         imp = r["importance"] if r["importance"] is not None else 0.5
         age_days = max(0.0, (now - r["created_at"]) / 86400.0)
-        return imp * math.exp(-age_days / 30.0)
+        # Phase 4: effective_importance = importance * decay_rate^(age_days/30)
+        # (decay_rate wired from heuristics_config.json; same 30-day horizon
+        # as the old exp(-age/30) curve, config-driven instead of hardcoded).
+        return imp * _DECAY_RATE ** (age_days / 30.0)
 
     rows = sorted(rows, key=_score, reverse=True)[:limit]
     return {"results": [_recall_result(r, _score(r)) for r in rows]}
