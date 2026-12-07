@@ -24,6 +24,10 @@ class RetainRequest(BaseModel):
     ttl_seconds: Optional[int] = Field(default=None, ge=0)
     metadata: Optional[Dict[str, Any]] = None
     importance: float = Field(default=0.5, ge=0.0, le=1.0)
+    # Phase 2 provenance-lite: client-declared harness label (opencode|codex|
+    # claude|custom...), recorded verbatim. Honest label only -- identity is
+    # the shared API key, not device-level assurance.
+    harness: Optional[str] = Field(default=None, max_length=64)
 
 
 class FeedbackRequest(BaseModel):
