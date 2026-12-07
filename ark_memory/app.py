@@ -803,10 +803,31 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     kind = req.kind
     content = req.content
 
-    # Calculate frequency (simplified for now, would ideally query DB)
+    # Frequency is not tracked yet (Phase 4 wires real cross-context frequency),
+    # so the identify_content_type learned branch (importance>0.8 AND
+    # frequency>=3) is currently dead; frequency=1 keeps it that way on purpose.
     frequency = 1
 
-    target_tier = identify_content_type(importance, kind, frequency)
+    # F3/D5 (Option C): hybrid tier policy.
+    # - explicit client tier "working"/"episodic": honored (working tier is
+    #   reachable again -- TTL scratch memories depend on it);
+    # - client tier "core"/"procedural": server-gated via `kind` only
+    #   (identify_content_type maps kind core/procedural through);
+    # - client tier "learned": promotion-only, never settable at retain.
+    # Ignored values are logged, and the actually-stored tier is returned in
+    # the response (additive field; legacy shape preserved).
+    client_tier = req.tier
+    if client_tier is not None and client_tier.value in ("core", "procedural", "learned"):
+        logging.info(
+            "retain: ignoring client tier=%s (server-gated; use kind=core/procedural, "
+            "learned is promotion-only) namespace=%s agent=%s",
+            client_tier.value, req.namespace, req.agent,
+        )
+        client_tier = None
+    if client_tier is not None:
+        target_tier = client_tier.value
+    else:
+        target_tier = identify_content_type(importance, kind, frequency)
     
     mid = new_id()
     ts = now_ts()
@@ -828,12 +849,13 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
         vals.append(h)
         sup_col = " AND superseded_by IS NULL" if "superseded_by" in mem_cols else ""
         cur_d = await db.execute(
-            f"SELECT id FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col} LIMIT 1",
+            f"SELECT id, tier FROM memories WHERE hash_sha256 = ? AND namespace = ?{sup_col} LIMIT 1",
             (h, req.namespace),
         )
         dup = await cur_d.fetchone()
         if dup is not None:
-            return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True})
+            # additive "tier": the tier actually stored on the existing row.
+            return JSONResponse(status_code=200, content={"id": dup["id"], "duplicate": True, "tier": dup["tier"]})
     placeholders = ",".join("?" for _ in vals)
     await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
     # naive entity extraction for v1: hashtags and @mentions
@@ -855,7 +877,8 @@ async def retain(req: RetainRequest, db: aiosqlite.Connection = Depends(get_db))
     # write path -- fire-and-forget event set).
     if _maintenance_wake is not None:
         _maintenance_wake.set()
-    return JSONResponse(status_code=201, content={"id": mid, "duplicate": False})
+    # additive "tier": the tier actually stored (legacy {id, duplicate} shape preserved).
+    return JSONResponse(status_code=201, content={"id": mid, "duplicate": False, "tier": target_tier})
 
 
 @app.get("/api/recall", dependencies=[Depends(require_api_key)])
@@ -1032,32 +1055,40 @@ async def feedback(
 ):
     """Thumbs up/down: importance = clamp(importance + 0.05*score, 0, 1).
 
+    F5: the increment is a single atomic UPDATE -- MIN/MAX clamps in the
+    statement itself, so two concurrent votes on the same row both land
+    (the old read-then-write-absolute lost updates under a race). rowcount
+    gives the 404 without a pre-SELECT. The read-back below runs inside the
+    still-open write transaction (we hold the write lock until commit), so
+    it cannot observe another writer's value.
+
     Dedup key = (client IP, memory_id, hour bucket): a shared API key gives
-    no client identity, so IP is the practical key. Direct busy_timeout-guarded
-    write (local mode); no writer-queue hop needed for a single UPDATE.
+    no client identity, so IP is the practical key. NOTE: this dedup is
+    in-memory only -- it resets on restart and is per-worker (F6; revisit
+    with per-client keys). Direct busy_timeout-guarded write (local mode);
+    no writer-queue hop needed for a single UPDATE.
     """
     ip = request.client.host if request.client else "unknown"
     hour = now_ts() // 3600
     key = (ip, req.memory_id, hour)
     if key in _feedback_seen:
         return {"status": "duplicate", "memory_id": req.memory_id}
-    cur = await db.execute("SELECT importance FROM memories WHERE id = ?", (req.memory_id,))
-    row = await cur.fetchone()
-    if row is None:
+    cur = await db.execute(
+        "UPDATE memories SET importance = MIN(1.0, MAX(0.0, COALESCE(importance, 0.5) + ?)), "
+        "updated_at = ? WHERE id = ?",
+        (0.05 * req.score, now_ts(), req.memory_id),
+    )
+    if cur.rowcount == 0:
         raise HTTPException(status_code=404, detail="memory not found")
-    _feedback_seen[key] = hour  # record only after a successful lookup
+    _feedback_seen[key] = hour  # record only after the update landed
     # bound memory: drop buckets older than 24h once the table grows
     if len(_feedback_seen) > 10000:
         cutoff = hour - 24
         for k in [k for k, h in _feedback_seen.items() if h < cutoff]:
             _feedback_seen.pop(k, None)
-    imp = row["importance"] if row["importance"] is not None else 0.5
-    new_imp = max(0.0, min(1.0, imp + 0.05 * req.score))
-    await db.execute(
-        "UPDATE memories SET importance = ?, updated_at = ? WHERE id = ?",
-        (new_imp, now_ts(), req.memory_id),
-    )
     await db.commit()
+    cur = await db.execute("SELECT importance FROM memories WHERE id = ?", (req.memory_id,))
+    new_imp = (await cur.fetchone())["importance"]
     return {"status": "ok", "memory_id": req.memory_id, "importance": new_imp}
 
 
@@ -1357,7 +1388,7 @@ async def reflect_list(namespace: Optional[str] = None, db=Depends(get_db)):  # 
     return {"jobs": enriched}
 
 
-@app.get("/export")
+@app.get("/export", dependencies=[Depends(require_api_key)])  # F1: full snapshot is not public data
 async def export_snapshot(namespace: Optional[str] = None, format: str = Query(default="json", pattern="^(json|md)$"), db=Depends(get_db)):  # type: ignore
     sql = "SELECT * FROM memories"
     params: list = []
