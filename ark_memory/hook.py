@@ -20,6 +20,7 @@ import argparse
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Optional
@@ -111,8 +112,10 @@ def _spool_append(payload: dict) -> None:
     os.replace(tmp, path)
 
 
-def _post_retain(payload: dict) -> bool:
-    """POST one retain payload; True on 2xx (201 new / 200 dup). Never raises."""
+def _post_retain(payload: dict) -> str:
+    """POST one retain payload. Returns 'ok' (2xx: 201 new / 200 dup),
+    'rejected' (422 never_persist -- permanent, must NEVER be retried), or
+    'fail' (transport error / 5xx -- retryable, spool it). Never raises."""
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"{_base_url()}/api/retain",
@@ -123,14 +126,49 @@ def _post_retain(payload: dict) -> bool:
     try:
         with urllib.request.urlopen(req, timeout=_RETAIN_TIMEOUT) as r:
             r.read()
-            return True
+            return "ok"
+    except urllib.error.HTTPError as exc:
+        if exc.code == 422:
+            # never_persist: server refused permanently; retrying poisons
+            # the spool forever (see app.py /api/retain 422 contract).
+            return "rejected"
+        _mark_degraded("remember", exc)
+        return "fail"
     except Exception as exc:
         _mark_degraded("remember", exc)
-        return False
+        return "fail"
+
+
+_BATCH_MAX = 100     # server contract: /api/retain_batch accepts 1-100 items
+_BATCH_TIMEOUT = 15.0  # batches are slower than single retains; a timeout
+                       # keeps the chunk for the next flush (dedup = idempotent)
+
+
+def _post_retain_batch(payloads: list) -> "dict | None":
+    """POST a retain batch. Returns {index: status} (status in created /
+    duplicate / rejected / error) or None on transport failure. Never raises."""
+    data = json.dumps({"items": payloads}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{_base_url()}/api/retain_batch",
+        data=data,
+        headers={**_headers(), "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_BATCH_TIMEOUT) as r:
+            body = json.loads(r.read().decode())
+        return {item.get("index"): item.get("status") for item in body.get("results", [])}
+    except Exception as exc:
+        _mark_degraded("spool_flush", exc)
+        return None
 
 
 def _spool_flush() -> int:
-    """Retry queued retains after a successful one. Returns delivered count."""
+    """Retry queued retains via POST /api/retain_batch (chunks of _BATCH_MAX).
+    Returns delivered count. Client contract (admin_guide.md): drop 'rejected'
+    (never_persist) items permanently; 'error' items were NOT persisted and
+    are re-sent on the next flush; a batch transport failure keeps the whole
+    chunk. Stdlib-only."""
     path = _spool_path()
     if not os.path.isfile(path):
         return 0
@@ -139,20 +177,32 @@ def _spool_flush() -> int:
             lines = [ln for ln in f.read().splitlines() if ln.strip()]
     except OSError:
         return 0
-    if not lines:
-        return 0
-    remaining: list = []
-    delivered = 0
+    payloads: list = []
     for ln in lines:
         try:
-            payload = json.loads(ln)
+            payloads.append(json.loads(ln))
         except json.JSONDecodeError:
             continue  # corrupt line: drop
-        if _post_retain(payload):
-            delivered += 1
-        else:
-            remaining.append(ln)
-    remaining = remaining[-_SPOOL_MAX:]
+    delivered = 0
+    retry: list = []
+    for start in range(0, len(payloads), _BATCH_MAX):
+        chunk = payloads[start:start + _BATCH_MAX]
+        statuses = _post_retain_batch(chunk)
+        if statuses is None:
+            # transport failure OR batch-wide HTTP error (e.g. 401): keep the
+            # whole chunk -- a misconfigured key can be fixed later and the
+            # items are idempotent via exact-dedup, so nothing is lost.
+            retry.extend(chunk)
+            continue
+        for i, payload in enumerate(chunk):
+            status = statuses.get(i)
+            if status in ("created", "duplicate"):
+                delivered += 1
+            elif status == "rejected":
+                pass  # never_persist: permanent refusal, drop
+            else:
+                retry.append(payload)  # 'error' or unknown: re-send next flush
+    remaining = [json.dumps(p, ensure_ascii=False) for p in retry[-_SPOOL_MAX:]]
     try:
         if remaining:
             tmp = path + ".tmp"
@@ -191,10 +241,13 @@ def remember(
     }
     if agent:
         payload["agent"] = agent
-    if _post_retain(payload):
+    result = _post_retain(payload)
+    if result == "ok":
         _spool_flush()
         return True
-    _spool_append(payload)
+    if result == "fail":
+        _spool_append(payload)
+    # "rejected" (422 never_persist) is permanent: never spool, never retry.
     return False
 
 

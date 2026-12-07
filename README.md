@@ -177,19 +177,19 @@ curl http://192.168.68.75:8765/hook.py -o hook.py  # single file copy
 
 **For `opencode` (any machine on `192.168.68.x`):**
 
-Already on `llamaccp` `C:\Users\kenne\.config\opencode\opencode.jsonc:4`:
+Already on `llamaccp` `C:\Users\kenne\.config\opencode\opencode.jsonc` (V2 nests servers under `mcp.servers`):
 ```json
 "mcp": {
-  "ark-memory-local": {
-    "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://192.168.68.75:8765","PYTHONPATH":"D:\\llamaccp\\Arkivum"},
-    "enabled": true
-  },
-  "ark-memory-remote": {
-    "type": "remote",
-    "url": "http://192.168.68.75:8765/mcp",
-    "enabled": true
+  "servers": {
+    "ark-memory-local": {
+      "type": "local",
+      "command": ["python","-m","ark_memory.mcp"],
+      "environment": {"ARK_MEMORY_URL":"http://192.168.68.75:8765","PYTHONPATH":"D:\\llamaccp\\Arkivum"}
+    },
+    "ark-memory-remote": {
+      "type": "remote",
+      "url": "http://192.168.68.75:8765/mcp"
+    }
   }
 }
 ```

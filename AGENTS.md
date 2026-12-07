@@ -31,15 +31,16 @@ python -m ark_memory.mcp  # or REST
 curl -X POST http://192.168.68.75:8765/api/retain -H 'Content-Type: application/json' -d '{"namespace":"world","content":"..."}'
 ```
 
-**For opencode** add to `opencode.jsonc` (already done on llamaccp `C:\Users\kenne\.config\opencode\opencode.jsonc:4`):
+**For opencode** add to `opencode.jsonc` (V2 nests servers under `mcp.servers`; already configured on llamaccp `C:\Users\kenne\.config\opencode\opencode.jsonc`):
 
 ```json
 "mcp": {
-  "ark-memory-local": {
-    "type": "local",
-    "command": ["python","-m","ark_memory.mcp"],
-    "environment": {"ARK_MEMORY_URL":"http://192.168.68.75:8765","PYTHONPATH":"D:\\llamaccp\\Arkivum"},
-    "enabled": true
+  "servers": {
+    "ark-memory-local": {
+      "type": "local",
+      "command": ["python","-m","ark_memory.mcp"],
+      "environment": {"ARK_MEMORY_URL":"http://192.168.68.75:8765","PYTHONPATH":"D:\\llamaccp\\Arkivum"}
+    }
   }
 }
 ```
