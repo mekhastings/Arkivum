@@ -216,14 +216,14 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id}` |
+| `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance}` -> `{id,duplicate,tier}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Response reports the stored tier. |
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
 | `GET` | `/api/search` | alias of `recall` |
 | `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |
 | `GET` | `/api/stats` | tier+namespace counts + agent usage |
 | `POST` | `/api/reflect?namespace=&goal=` | queue `pending` (02:00 `ionice -c3` worker) |
 | `GET` | `/api/reflect` `/api/reflect/{id}` | list/status |
-| `GET` | `/export?namespace=&format=json|md` | snapshot |
+| `GET` | `/export?namespace=&format=json\|md` | snapshot (requires API key) |
 | `POST` | `/mcp` | MCP Streamable HTTP (tools) |
 | `GET` | `/hook.py` `/skill.md` `/install.py` `/install.sh` `/install.ps1` | replicable files (`install.py` is cross-platform hook+MCP+skill) |
 | `GET` | `/healthz` `/ui` | health + `force-graph` UI |

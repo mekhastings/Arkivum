@@ -1,5 +1,12 @@
 # Phase 3 Roadmap: Core Backend & Memory Tiering
 
+> **Correction (2026-12-07, hardening Phase 0 F4):** historical document,
+> references fixed in place. `ark_memory/logic.py` was never shipped -- the
+> tiering logic lives in `ark_memory/tiering.py`. `ark_memory/migration.py`
+> is a standalone CLI (`python -m ark_memory.migration`), not a server-side
+> engine; its audit rows go to the `migration_audit` table. Frequency-based
+> promotion (Heuristic A) is not wired into the running server yet.
+
 ## Overview
 Phase 3 focuses on the operationalization of the memory tiering architecture. This includes building the migration engine to move data between tiers, implementing heuristic-based promotion logic, and establishing the final seeding/tuning procedures for production readiness.
 
@@ -14,10 +21,10 @@ Phase 3 focuses on the operationalization of the memory tiering architecture. Th
 ## Milestone 2: Heuristic Engine & LLM Extraction (Phase 3.2)
 **Goal:** Automate the "Learned" tier promotion using frequency analysis and LLM-driven summarization.
 - **Tasks:**
-    - [ ] **Heuristic A Implementation**: Finalize frequency-based promotion logic in `ark_memory/logic.py`. (Owner: @ark-backend)
+    - [ ] **Heuristic A Implementation**: Finalize frequency-based promotion logic in `ark_memory/tiering.py` (originally misnamed `logic.py`; not wired server-side yet). (Owner: @ark-backend)
     - [ ] **LLM Extraction Hook**: Create a hook to trigger an LLM summary during thread closure to identify "Learned" facts. (Owner: @ark-pm / @ark-backend)
     - [ ] **Heuristic Tuning**: Establish the `PROMOTION_THRESHOLD` and other weights via a configuration file (`heuristics_config.json`). (Owner: @ark-boss)
-- **Artifacts:** `ark_memory/logic.py`, `heuristics_config.json`
+- **Artifacts:** `ark_memory/tiering.py`, `heuristics_config.json`
 
 ## Milestone 3: Data Seeding & Production Tuning (Phase 3.3)
 **Goal:** Populate the system with initial "Core" and "Learned" data and tune heuristics for production load.
@@ -44,4 +51,4 @@ Phase 3 focuses on the operationalization of the memory tiering architecture. Th
 ## Reference Files
 - `handoff_M3.md` (Status Report)
 - `memory_tiering_spec.md` (Architecture Spec)
-- `ark_memory/migration.py` (Migration Scripts)
+- `ark_memory/migration.py` (tier-migration CLI; audit rows -> `migration_audit` table)
