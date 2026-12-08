@@ -46,17 +46,6 @@ try:
 except ImportError:
     MCPServer = None  # type: ignore
 
-# keep legacy export for tests
-MCP_TOOLS = [
-    {"name": "remember", "description": "retain memory", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "content": {"type": "string"}, "tier": {"type": "string"}, "ttl_seconds": {"type": ["integer","null"]}}, "required": ["content"]}},
-    {"name": "recall", "description": "BM25 recall (AND, targeted)", "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}, "namespace": {"type": "string"}, "limit": {"type": "integer"}}, "required": ["q"]}},
-    {"name": "graph_ego", "description": "windowed graph BFS", "inputSchema": {"type": "object", "properties": {"center": {"type": "string"}, "hops": {"type": "integer"}, "limit": {"type": "integer"}}, "required": ["center"]}},
-    {"name": "reflect", "description": "queue reflect synthesis (no LLM in v1, 202 pending)", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "goal": {"type": "string"}}, "required": []}},
-    {"name": "status", "description": "health + counts", "inputSchema": {"type": "object", "properties": {}, "required": []}},
-    {"name": "boot", "description": "bootstrap recent memories for agent start", "inputSchema": {"type": "object", "properties": {"namespace": {"type": "string"}, "limit": {"type": "integer"}}, "required": []}},
-    {"name": "merge", "description": "explicitly supersede old memory with new (advisory suggestions require this call)", "inputSchema": {"type": "object", "properties": {"old_id": {"type": "string"}, "new_id": {"type": "string"}}, "required": ["old_id", "new_id"]}},
-]
-
 def _use_http_proxy() -> str | None:
     url = os.getenv("ARK_MEMORY_URL") or os.getenv("ARK_MEM_URL")
     if url:
@@ -96,6 +85,12 @@ def _http_headers():
     return h
 
 # direct DB helpers (memory-server)
+def _recall_low_confidence(results: list) -> bool:
+    """WP-P parity with the proxy recall (app.py:1238): true iff results are
+    non-empty and EVERY row is ANN-only (source=="vector"). Mixed or BM25-only
+    (source "fts"/"fts+vector") results are authoritative -> False."""
+    return bool(results) and all(r.get("source") == "vector" for r in results)
+
 async def _db_execute(sql, params=()):
     db_path = get_db_path()
     db = await aiosqlite.connect(db_path, uri=True) if db_path.startswith("file:") else await aiosqlite.connect(db_path)
@@ -179,7 +174,7 @@ def create_mcp_server() -> "MCPServer":
         finally:
             await db.close()
 
-    @server.tool(description="Targeted BM25 recall - AND semantics, use namespace to avoid extra stuff. Returns {results:[{id,tier,namespace,content,score}]}. In proxy mode, result rows may include an optional \"source\" field and the response may carry a top-level \"low_confidence\" flag.")
+    @server.tool(description="Targeted BM25 recall - AND semantics, use namespace to avoid extra stuff. Returns {results:[{id,tier,namespace,content,score,source}],low_confidence}. Rows carry source in {fts, fts+vector, vector}; top-level low_confidence when all rows are vector-only.")
     async def recall(
         q: Annotated[str, "query, 1..500 chars, multi-token uses AND"],
         namespace: Annotated[Optional[str], "filter by namespace"] = None,
@@ -198,7 +193,8 @@ def create_mcp_server() -> "MCPServer":
         try:
             fts_q = sanitize_fts_query(q)
             if not fts_q:
-                return json.dumps({"results": []})
+                # Parity with proxy sanitize-empty shape (app.py:1108).
+                return json.dumps({"results": [], "low_confidence": False})
             sql = """SELECT m.id, m.tier, m.namespace, m.agent, m.kind, m.content, m.metadata_json, m.importance, m.created_at, m.updated_at, rank
                      FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid WHERE memories_fts MATCH ?"""
             params = [fts_q]
@@ -222,8 +218,12 @@ def create_mcp_server() -> "MCPServer":
             results = []
             for r in rows:
                 meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
-                results.append({"id": r["id"], "tier": r["tier"], "namespace": r["namespace"], "agent": r["agent"], "kind": r["kind"], "content": r["content"], "metadata": meta, "importance": r["importance"], "created_at": r["created_at"], "score": r["rank"]})
-            return json.dumps({"results": results}, ensure_ascii=False)
+                # WP-P parity: the direct path is BM25-only, so every row is a
+                # BM25 hit -> source "fts" (membership derivation app.py:1223-1228).
+                results.append({"id": r["id"], "tier": r["tier"], "namespace": r["namespace"], "agent": r["agent"], "kind": r["kind"], "content": r["content"], "metadata": meta, "importance": r["importance"], "created_at": r["created_at"], "score": r["rank"], "source": "fts"})
+            # Same top-level flag as the proxy (app.py:1238-1239); False while
+            # any fts row is present, which is always true on this path today.
+            return json.dumps({"results": results, "low_confidence": _recall_low_confidence(results)}, ensure_ascii=False)
         finally:
             await db.close()
 
