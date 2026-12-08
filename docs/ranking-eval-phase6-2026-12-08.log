@@ -1,0 +1,26 @@
+# WP-G ranking eval -- 2026-12-08 -- criterion hit@5 >= 10/12 -- RESULT: PASS (AFTER 10/12, BEFORE 9/12); ran locally via tests/eval_ranking.py (pure-Python fixture corpus, no server/embedder needed)
+Phase 4 ranking eval -- BEFORE vs AFTER
+NOW = 1796764280 (fixed at module load)
+_DECAY_RATE = 0.95 (ark_memory.app, from heuristics_config.json)
+BEFORE: imp * exp(-age_days/30)
+AFTER:  imp * 0.95 ** (age_days/30)
+corpus: 16 memories, 12 eval queries, hit@5
+
+ #  expected id              B-rank B-hit A-rank A-hit  query
+-------------------------------------------------------------
+ 1  a1-postgres16-pin             1   hit      1   hit  Which Postgres major version are we pinned to?
+ 2  a2-wal-sync-normal            3   hit      2   hit  What synchronous setting does production WAL use?
+ 3  a3-failover-runbook           2   hit      3   hit  How do we fail over the storage array?
+ 4  a4-embed-dim-768              4   hit      4   hit  What embedding dimension does the vec0 index use?
+ 5  a5-archive-tier-30d           5   hit      6  MISS  When do cold-tier memories get archived?
+ 6  b1-backup-cron-0315          16  MISS      8  MISS  When does the nightly backup snapshot cron fire?
+ 7  b3-tls-rotate-90d            13  MISS      5   hit  How often do we rotate TLS certificates?
+ 8  a1-postgres16-pin             1   hit      1   hit  Which Postgres version was decided on for all environments?
+ 9  a2-wal-sync-normal            3   hit      2   hit  What is the production synchronous mode for WAL?
+10  a3-failover-runbook           2   hit      3   hit  What are the failover steps for the array?
+11  a4-embed-dim-768              4   hit      4   hit  At what dimension are ark-memory embeddings stored?
+12  b3-tls-rotate-90d            13  MISS      5   hit  How often are TLS certs rotated on the llama-swap endpoint?
+
+BEFORE hit@5: 9/12 (0.750)
+AFTER  hit@5: 10/12 (0.833)
+VERDICT: PASS (AFTER 10/12 >= BEFORE 9/12)
