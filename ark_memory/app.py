@@ -110,6 +110,27 @@ def _load_decay_rate() -> float:
 
 _DECAY_RATE = _load_decay_rate()
 
+
+def _load_tier_multipliers() -> dict:
+    """WP-G: per-tier recall fusion multipliers from
+    heuristics_config.json. Any missing/unreadable/malformed value falls back
+    to the shipped defaults so ranking never depends on config hygiene
+    (same guarded-load pattern as _load_decay_rate)."""
+    defaults = {"core": 1.5, "procedural": 1.5, "learned": 1.25,
+                "episodic": 1.0, "working": 0.8}
+    try:
+        cfg = json.loads(Path(__file__).with_name("heuristics_config.json").read_text(encoding="utf-8"))
+        raw = cfg.get("recall_tier_multipliers")
+        if not isinstance(raw, dict):
+            return defaults
+        out = {k: float(v) for k, v in raw.items() if isinstance(v, (int, float))}
+        return out or defaults
+    except Exception:
+        return defaults
+
+
+_TIER_MULTIPLIERS = _load_tier_multipliers()
+
 _embed_state = {"failures": 0, "open_until": 0.0}
 _embed_client = None
 _feedback_seen: dict = {}  # (client_ip, memory_id, hour_bucket) -> hour; dedups re-votes
@@ -1100,7 +1121,7 @@ async def recall(
     tier: Optional[Tier] = None,
     limit: int = Query(default=20, ge=1, le=100),
     alpha: float = Query(default=0.5, ge=0.0, le=1.0),
-    min_sim: float = Query(default=0.0, ge=0.0, le=1.0),
+    min_sim: float = Query(default=0.3, ge=0.0, le=1.0),
     db: aiosqlite.Connection = Depends(get_db),  # type: ignore
 ):
     fts_q = sanitize_fts_query(q)
@@ -1201,7 +1222,8 @@ async def recall(
             else:
                 entry["sim"] = sim
     # Min-max normalization over the merged candidate set, then weighted
-    # fusion with importance boost: (alpha*vec + (1-alpha)*bm25) * (1 + 2*imp).
+    # fusion with importance boost: (alpha*vec + (1-alpha)*bm25) * (1 + 2*imp),
+    # then WP-G recency decay and tier multiplier (see fusion loop below).
     bm25_vals = [-e["bm25"] for e in merged.values() if e["bm25"] is not None]
     bmin, bmax = (min(bm25_vals), max(bm25_vals)) if bm25_vals else (0.0, 0.0)
     sim_vals = [e["sim"] for e in merged.values() if e["sim"] is not None]
@@ -1212,12 +1234,22 @@ async def recall(
             return 1.0
         return (x - lo) / (hi - lo)
 
+    now = now_ts()
     fused = []
     for e in merged.values():
         b = _norm01(-e["bm25"], bmin, bmax) if e["bm25"] is not None else 0.0
         v = _norm01(e["sim"], smin, smax) if e["sim"] is not None else 0.0
         imp = e["row"]["importance"] or 0.0
         score = (alpha * v + (1 - alpha) * b) * (1 + 2 * imp)
+        # WP-G: recency decay -- same formula as boot's _score (imp *
+        # _DECAY_RATE ** (age_days / 30)) so boot/recall/nightly stay on one
+        # curve. Hybrid fusion path only; the FTS-only early returns above
+        # keep legacy behavior.
+        age_days = max(0.0, (now - e["row"]["created_at"]) / 86400.0)
+        score *= _DECAY_RATE ** (age_days / 30.0)
+        # WP-G: tier prior -- durable knowledge (core/procedural) outranks
+        # episodic at equal relevance; unknown tier falls back to 1.0.
+        score *= _TIER_MULTIPLIERS.get(e["row"]["tier"], 1.0)
         # Finding 2 (recall honesty): membership legs live on the merged entry
         # ("bm25"/"sim"); derive per-row source provenance at triple-build time.
         if e["bm25"] is not None and e["sim"] is not None:
