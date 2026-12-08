@@ -209,9 +209,9 @@ def _cosine(a, b) -> float:
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-def _recall_result(r, score) -> dict:
+def _recall_result(r, score, source: Optional[str] = None) -> dict:
     meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
-    return {
+    out = {
         "id": r["id"],
         "tier": r["tier"],
         "namespace": r["namespace"],
@@ -224,6 +224,12 @@ def _recall_result(r, score) -> dict:
         "updated_at": r["updated_at"],
         "score": score,
     }
+    # Finding 2 (recall honesty): provenance emitted ONLY when known --
+    # "fts" (BM25 row only), "fts+vector" (both legs), "vector" (ANN-only).
+    # Callers that pass nothing (/api/boot) keep the legacy shape.
+    if source is not None:
+        out["source"] = source
+    return out
 
 
 async def _vec_ext_load(db) -> bool:
@@ -1099,7 +1105,7 @@ async def recall(
 ):
     fts_q = sanitize_fts_query(q)
     if not fts_q:
-        return {"results": []}
+        return {"results": [], "low_confidence": False}
     cur_cols = await db.execute("PRAGMA table_info(memories)")
     mem_cols = [r[1] for r in await cur_cols.fetchall()]
     hybrid_ready = "vec" in mem_cols
@@ -1139,19 +1145,23 @@ async def recall(
     params.append(limit)
     cur = await db.execute(sql, params)
     rows = await cur.fetchall()
-    results = [_recall_result(r, r["rank"]) for r in rows]
+    # Pre-merge FTS-only list: every row here matched BM25, source="fts".
+    results = [_recall_result(r, r["rank"], source="fts") for r in rows]
     if not hybrid_ready:
         # Pre-migration DB (tests, raw SCHEMA): exact legacy BM25 shape.
-        return {"results": results}
+        return {"results": results, "low_confidence": False}
     # Phase 1 hybrid: needs at least one embedded row; otherwise BM25-only
     # until the backfill worker catches up (not a degraded condition).
     cur = await db.execute("SELECT 1 FROM memories WHERE vec IS NOT NULL LIMIT 1")
     if not await cur.fetchone():
-        return {"results": results}
+        return {"results": results, "low_confidence": False}
     vecs = await embed_texts([q])
     if vecs is None:
         # Embedder down / breaker open: BM25-only with explicit degraded flag.
-        return {"results": results, "degraded": True}
+        # Both flags coexist on purpose: degraded=true says the vector leg is
+        # unreachable; low_confidence=false because the BM25 rows here remain
+        # authoritative (Finding 2).
+        return {"results": results, "low_confidence": False, "degraded": True}
     qvec = _normalize(vecs[0])
     # Candidate narrowing: sqlite-vec top-200, then exact rerank from SQLite BLOBs.
     cand_ids = await _ann_search(db, qvec, _ANN_TOP_K)
@@ -1208,12 +1218,25 @@ async def recall(
         v = _norm01(e["sim"], smin, smax) if e["sim"] is not None else 0.0
         imp = e["row"]["importance"] or 0.0
         score = (alpha * v + (1 - alpha) * b) * (1 + 2 * imp)
-        fused.append((score, e["row"]))
+        # Finding 2 (recall honesty): membership legs live on the merged entry
+        # ("bm25"/"sim"); derive per-row source provenance at triple-build time.
+        if e["bm25"] is not None and e["sim"] is not None:
+            source = "fts+vector"
+        elif e["bm25"] is not None:
+            source = "fts"
+        else:
+            source = "vector"
+        fused.append((score, e["row"], source))
     fused.sort(key=lambda t: t[0], reverse=True)
-    results = [_recall_result(r, score) for score, r in fused[:limit]]
+    results = [_recall_result(r, score, source) for score, r, source in fused[:limit]]
     # Phase 4: annotate at most one pending merge suggestion (hybrid path only;
     # the legacy raw-SCHEMA response shape stays clean).
-    return {"results": await _merge_annotation(db, results)}
+    results = await _merge_annotation(db, results)
+    # Finding 2: honest low-confidence flag -- true iff every returned row came
+    # from the ANN leg alone (no BM25 membership). Covers the FTS-matched-zero
+    # case and the limit-truncation hole (only returned rows are judged).
+    low_confidence = bool(results) and all(r.get("source") == "vector" for r in results)
+    return {"results": results, "low_confidence": low_confidence}
 
 
 @app.get("/api/boot", dependencies=[Depends(require_api_key)])
