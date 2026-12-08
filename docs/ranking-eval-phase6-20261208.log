@@ -1,0 +1,55 @@
+# Ranking-eval re-run artifact -- 2026-12-08
+# branch: pr/recall-intel-p1
+# harness: tests/eval_ranking.py (pure-Python fixture corpus; no server, no DB, no embedder)
+# command: python tests/eval_ranking.py  (exit code 0 = PASS: AFTER hit@5 >= BEFORE hit@5; exit 1 = REGRESSION)
+# formulas: BEFORE imp*exp(-age_days/30) vs AFTER imp*_DECAY_RATE**(age_days/30), _DECAY_RATE=0.95 (heuristics_config.json)
+# corpus: 16 memories / 12 eval queries, hit@5, tie-break (score desc, created_at desc, id)
+#
+# WHAT THIS ARTIFACT PROVES -- read before citing it:
+#   * Proves: a re-run confirmation of the Phase-4 boot decay curve on
+#     pr/recall-intel-p1. The AFTER table below is rank-identical to the
+#     Phase-4 artifact (docs/ranking-eval-phase4-20261207.log); only the NOW
+#     timestamp moved. WP-G left boot's decay curve unchanged.
+#   * Does NOT prove: the WP-G fusion changes. tests/eval_ranking.py models
+#     ONLY boot's decay formula (score_after, tests/eval_ranking.py:102-104)
+#     -- no tier multipliers, no min_sim floor, no FTS/vector fusion. The
+#     verdict criterion below (AFTER >= BEFORE) is the harness's own
+#     Phase-4 regression gate, not WP-G's pinned criterion.
+#   * The WP-G fusion changes (decay wiring, tier multipliers, min_sim
+#     floor) are validated by these tests/test_ranking_decay.py pytest pins,
+#     NOT by this harness:
+#       - test_recall_fusion_fresh_outranks_stale
+#       - test_recall_fusion_core_outranks_episodic
+#       - test_recall_min_sim_floor_excludes_low_sim_ann_rows
+#       - test_recall_nonsense_query_returns_empty_not_junk
+#     Note: that fusion pytest group skips on hosts without sqlite-vec
+#     (pytest.importorskip in the _seed_recall_rows fixture).
+
+Phase-4 decay-curve re-run on pr/recall-intel-p1 -- BEFORE vs AFTER (rank-identical to the 2026-12-07 Phase-4 artifact)
+NOW = 1796764280 (fixed at module load)
+_DECAY_RATE = 0.95 (ark_memory.app, from heuristics_config.json)
+BEFORE: imp * exp(-age_days/30)
+AFTER:  imp * 0.95 ** (age_days/30)
+corpus: 16 memories, 12 eval queries, hit@5
+
+ #  expected id              B-rank B-hit A-rank A-hit  query
+-------------------------------------------------------------
+ 1  a1-postgres16-pin             1   hit      1   hit  Which Postgres major version are we pinned to?
+ 2  a2-wal-sync-normal            3   hit      2   hit  What synchronous setting does production WAL use?
+ 3  a3-failover-runbook           2   hit      3   hit  How do we fail over the storage array?
+ 4  a4-embed-dim-768              4   hit      4   hit  What embedding dimension does the vec0 index use?
+ 5  a5-archive-tier-30d           5   hit      6  MISS  When do cold-tier memories get archived?
+ 6  b1-backup-cron-0315          16  MISS      8  MISS  When does the nightly backup snapshot cron fire?
+ 7  b3-tls-rotate-90d            13  MISS      5   hit  How often do we rotate TLS certificates?
+ 8  a1-postgres16-pin             1   hit      1   hit  Which Postgres version was decided on for all environments?
+ 9  a2-wal-sync-normal            3   hit      2   hit  What is the production synchronous mode for WAL?
+10  a3-failover-runbook           2   hit      3   hit  What are the failover steps for the array?
+11  a4-embed-dim-768              4   hit      4   hit  At what dimension are ark-memory embeddings stored?
+12  b3-tls-rotate-90d            13  MISS      5   hit  How often are TLS certs rotated on the llama-swap endpoint?
+
+BEFORE hit@5: 9/12 (0.750)
+AFTER  hit@5: 10/12 (0.833)
+VERDICT (harness gate, Phase-4 criterion AFTER >= BEFORE): PASS. Honest reading:
+this run re-confirms the Phase-4 boot decay curve is unchanged by WP-G (the
+AFTER ranking is rank-identical to Phase 4). The WP-G fusion changes are
+validated by the 4 pytest pins listed in the header, NOT by this harness.

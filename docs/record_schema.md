@@ -122,10 +122,16 @@ client retain (POST /api/retain | /api/retain_batch)
   -> (async) embed backfill via ann_index_pending               (app.py:1040-1044)
   -> (async, paced) dedup/contradiction scan -> merge_suggestions (advisory only)
                                                                 (app.py:505,722)
-  -> recall / boot reads: tombstoned + superseded rows filtered (app.py:1124-1125,
-     1163-1166, 1247-1251); boot score = importance * decay_rate^(age_days/30),
-     decay_rate from heuristics_config.json, default 0.95       (app.py:99-111,1255-1261)
-  -> feedback: importance = clamp(importance + 0.05*score, 0, 1) (app.py:1273)
+  -> recall / boot reads: tombstoned + superseded rows filtered on every leg
+     (recall BM25+ANN: app.py:1157-1164,1207-1212; boot: app.py:1313-1317);
+     recall fusion score (recall(), app.py:1246-1273) =
+     (alpha*v + (1-alpha)*b) * (1 + 2*imp) * decay_rate ** (age_days/30) *
+     tier_multiplier, with a min_sim floor (default 0.3, app.py:1133) on the
+     ANN candidate leg only (app.py:1225-1227); boot score = importance *
+     decay_rate ** (age_days/30) (boot()._score, app.py:1321-1327); decay_rate
+     (default 0.95) and the tier multipliers are guarded-loaded at start and
+     frozen into module globals -- restart required (app.py:100-112,115-141)
+  -> feedback: importance = clamp(importance + 0.05*score, 0, 1) (app.py:1362-1366)
   -> merge (POST merge): old row gets superseded_by = new id    (app.py:1317-1353)
   -> tombstone (DELETE /api/memories/{id}): stamps deleted_at,  (app.py:1382-1426)
      nothing purged; row + FTS entry survive for provenance

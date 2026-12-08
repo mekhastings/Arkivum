@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import time
@@ -123,8 +124,16 @@ def _load_tier_multipliers() -> dict:
         raw = cfg.get("recall_tier_multipliers")
         if not isinstance(raw, dict):
             return defaults
-        out = {k: float(v) for k, v in raw.items() if isinstance(v, (int, float))}
-        return out or defaults
+        out = {}
+        for k, v in raw.items():
+            if not isinstance(v, (int, float)):
+                continue
+            v = float(v)
+            # range guard (mirrors _load_decay_rate): reject non-positive or
+            # non-finite multipliers, keeping the shipped default for that key
+            if v > 0 and math.isfinite(v):
+                out[k] = v
+        return {**defaults, **out}
     except Exception:
         return defaults
 
@@ -1241,10 +1250,12 @@ async def recall(
         v = _norm01(e["sim"], smin, smax) if e["sim"] is not None else 0.0
         imp = e["row"]["importance"] or 0.0
         score = (alpha * v + (1 - alpha) * b) * (1 + 2 * imp)
-        # WP-G: recency decay -- same formula as boot's _score (imp *
-        # _DECAY_RATE ** (age_days / 30)) so boot/recall/nightly stay on one
-        # curve. Hybrid fusion path only; the FTS-only early returns above
-        # keep legacy behavior.
+        # WP-G: recency decay -- same decay curve as boot's _score and
+        # nightly_maintenance (scripts/nightly_maintenance.py:101); note the
+        # importance NULL-fallback differs (0.0 here vs 0.5 in boot/nightly)
+        # -- pre-existing divergence, unification pending separate ruling.
+        # Hybrid fusion path only; the FTS-only early returns above keep
+        # legacy behavior.
         age_days = max(0.0, (now - e["row"]["created_at"]) / 86400.0)
         score *= _DECAY_RATE ** (age_days / 30.0)
         # WP-G: tier prior -- durable knowledge (core/procedural) outranks
@@ -1428,7 +1439,10 @@ async def merge_memories(req: MergeRequest, db: aiosqlite.Connection = Depends(g
 
 
 @app.get("/api/search", dependencies=[Depends(require_api_key)])
-async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[Tier] = None, limit: int = 20, alpha: float = 0.5, min_sim: float = 0.0, db=Depends(get_db)):  # type: ignore
+# DG2: the min_sim floor applies to all public recall entry points -- /api/search
+# is an alias of /api/recall, so it carries the same 0.3 default and range
+# constraints; opt out with ?min_sim=0.
+async def search_alias(q: str, namespace: Optional[str] = None, tier: Optional[Tier] = None, limit: int = 20, alpha: float = 0.5, min_sim: float = Query(default=0.3, ge=0.0, le=1.0), db=Depends(get_db)):  # type: ignore
     return await recall(q=q, namespace=namespace, tier=tier, limit=limit, alpha=alpha, min_sim=min_sim, db=db)
 
 

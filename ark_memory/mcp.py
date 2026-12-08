@@ -6,7 +6,7 @@ Supports:
 - embedded: mounted in FastAPI at /mcp via app.py lifespan (direct DB, no hop)
 
 Tools (mixture of REST + graph):
-- remember/retain, recall, graph_ego, reflect, status, boot
+- remember/retain, recall, feedback, merge, graph_ego, reflect, status, boot
 
 All tools work via HTTP proxy if ARK_MEMORY_URL is set, else direct aiosqlite (for memory-server).
 """
@@ -86,7 +86,7 @@ def _http_headers():
 
 # direct DB helpers (memory-server)
 def _recall_low_confidence(results: list) -> bool:
-    """WP-P parity with the proxy recall (app.py:1238): true iff results are
+    """WP-P parity with the proxy recall (app.py:1281, low_confidence formula): true iff results are
     non-empty and EVERY row is ANN-only (source=="vector"). Mixed or BM25-only
     (source "fts"/"fts+vector") results are authoritative -> False."""
     return bool(results) and all(r.get("source") == "vector" for r in results)
@@ -193,7 +193,7 @@ def create_mcp_server() -> "MCPServer":
         try:
             fts_q = sanitize_fts_query(q)
             if not fts_q:
-                # Parity with proxy sanitize-empty shape (app.py:1108).
+                # Parity with proxy sanitize-empty shape (app.py:1138, /api/recall empty-query return).
                 return json.dumps({"results": [], "low_confidence": False})
             sql = """SELECT m.id, m.tier, m.namespace, m.agent, m.kind, m.content, m.metadata_json, m.importance, m.created_at, m.updated_at, rank
                      FROM memories_fts JOIN memories m ON m.rowid = memories_fts.rowid WHERE memories_fts MATCH ?"""
@@ -207,11 +207,18 @@ def create_mcp_server() -> "MCPServer":
             sql += " AND (m.ttl_seconds IS NULL OR m.created_at + m.ttl_seconds > ?)"
             params.append(now_ts())
             # Phase 2: tombstoned rows never surface on the direct path either
-            # (guarded: raw-SCHEMA/pre-v4 DBs lack the column).
+            # (guarded: raw-SCHEMA/pre-v4 DBs lack the column). M2: superseded
+            # (merged-away) rows are excluded too -- same guarded pattern as
+            # the proxy (app.py:1158-1159, /api/recall superseded_by check).
             cur_c = await db.execute("PRAGMA table_info(memories)")
-            if "deleted_at" in [r[1] for r in await cur_c.fetchall()]:
+            _cols = [r[1] for r in await cur_c.fetchall()]
+            if "deleted_at" in _cols:
                 sql += " AND m.deleted_at IS NULL"
-            sql += " ORDER BY rank LIMIT ?"
+            if "superseded_by" in _cols:
+                sql += " AND m.superseded_by IS NULL"
+            # M2: mirror the proxy pre-sort (app.py:1172, /api/recall ORDER BY)
+            # so both entry points order identically.
+            sql += " ORDER BY rank * (1 + 2 * COALESCE(m.importance, 0.5)) LIMIT ?"
             params.append(limit)
             cur = await db.execute(sql, params)
             rows = await cur.fetchall()
@@ -219,10 +226,11 @@ def create_mcp_server() -> "MCPServer":
             for r in rows:
                 meta = json.loads(r["metadata_json"]) if r["metadata_json"] else None
                 # WP-P parity: the direct path is BM25-only, so every row is a
-                # BM25 hit -> source "fts" (membership derivation app.py:1223-1228).
-                results.append({"id": r["id"], "tier": r["tier"], "namespace": r["namespace"], "agent": r["agent"], "kind": r["kind"], "content": r["content"], "metadata": meta, "importance": r["importance"], "created_at": r["created_at"], "score": r["rank"], "source": "fts"})
-            # Same top-level flag as the proxy (app.py:1238-1239); False while
-            # any fts row is present, which is always true on this path today.
+                # BM25 hit -> source "fts" (membership derivation app.py:1266-1271).
+                # merge_suggestion / degraded annotations stay proxy-only by design.
+                results.append({"id": r["id"], "tier": r["tier"], "namespace": r["namespace"], "agent": r["agent"], "kind": r["kind"], "content": r["content"], "metadata": meta, "importance": r["importance"], "created_at": r["created_at"], "updated_at": r["updated_at"], "score": r["rank"], "source": "fts"})
+            # Same top-level flag as the proxy (app.py:1281-1282, low_confidence
+            # formula); False while any fts row is present, always true here.
             return json.dumps({"results": results, "low_confidence": _recall_low_confidence(results)}, ensure_ascii=False)
         finally:
             await db.close()
