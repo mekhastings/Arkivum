@@ -39,6 +39,23 @@ def _headers():
 
 
 _TIMEOUT = 0.5  # never block the agent > 500ms; on failure print a degraded marker
+_RETRY_TIMEOUT = 4.0  # budget for the single cold-start retry (contract below)
+_retry_spent = False  # module flag: ONE retry per PROCESS, never reset -- for
+                      # long-lived library consumers this means one retry ever;
+                      # accepted trade-off: cold start is a rare event.
+# Amended latency contract: cold server measured ~3.2s first-query (findings
+# doc; provenance external - UNVERIFIED in repo) and ~21s embedder-model cold
+# load (app.py:60-64); the retry window 0.5+4.0=4.5s covers a cold HTTP server
+# but NOT a cold embedder model. Worst-case fan-out (verified): inject_for_prompt
+# issues up to 8 namespace recalls (resolved + world + coding + project:{slug} +
+# up to 4 keyword namespaces music/art/visual-media/planning; hook.py:404-423;
+# the len(all_mems) >= 10 break at hook.py:429 never fires when all return
+# empty) plus 1 cross-namespace fallback recall (hook.py:436) = 9 urlopen calls.
+# Worst case with the one-retry budget = 0.5 + 4.0 + 8x0.5 = ~8.5s per --prompt
+# invocation. Connection-refused fails fast and is never retried (near-instant);
+# a server that hangs long enough to burn 0.5s produces a connect-phase timeout,
+# which _retryable() below classifies RETRYABLE -- so the worst sequence is
+# 0.5 + 4.0 (first call, retried) + 8 x <=0.5s, never 9 x 0.5.
 _degraded: list = []  # visible reasons, printed as "ark: degraded (...)" lines
 
 
@@ -46,8 +63,20 @@ def _mark_degraded(what: str, exc) -> None:
     _degraded.append(f"{what}: {type(exc).__name__}: {exc}")
 
 
+def _retryable(exc) -> bool:
+    """True iff exc is a timeout in any shape: raw TimeoutError (response
+    phase) or URLError wrapping one (connect phase -- urllib wraps socket
+    timeouts; socket.timeout aliases TimeoutError on the repo's >=3.11 floor,
+    pyproject.toml:5). Any other URLError reason (ConnectionRefusedError, DNS)
+    is NEVER retried: it fails fast."""
+    return isinstance(exc, TimeoutError) or isinstance(
+        getattr(exc, "reason", None), TimeoutError
+    )
+
+
 def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, limit: int = 10) -> list:
     """Targeted recall via memory-server REST - shared memory."""
+    global _retry_spent
     if not q or not q.strip():
         return []
     # keep q as-is, server does AND sanitization
@@ -62,13 +91,34 @@ def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, 
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             data = json.loads(r.read().decode())
             return data.get("results", [])
-    except Exception as exc:
+    except urllib.error.HTTPError as exc:
+        # server answered (401 after key rotation, 404, 5xx): degrade at once,
+        # NEVER retry. HTTPError SUBCLASSES URLError so this clause must stay
+        # first (repo pattern: _post_retain); its .reason is a status-message
+        # string, which _retryable() would reject anyway.
         _mark_degraded("recall", exc)
+        return []
+    except (TimeoutError, urllib.error.URLError) as exc:
+        if not _retry_spent and _retryable(exc):
+            # cold start: retry exactly once at the longer budget, same Request.
+            _retry_spent = True  # process-wide; never reset
+            try:
+                with urllib.request.urlopen(req, timeout=_RETRY_TIMEOUT) as r:
+                    data = json.loads(r.read().decode())
+                    return data.get("results", [])
+            except Exception as retry_exc:
+                _mark_degraded("recall", retry_exc)  # last exception wins
+                return []
+        _mark_degraded("recall", exc)
+        return []
+    except Exception as exc:
+        _mark_degraded("recall", exc)  # any other exception: no retry
         return []
 
 
 def boot(namespace: Optional[str] = None, limit: int = 10) -> list:
     """Boot memories for session start via /api/boot (importance * recency ranked)."""
+    global _retry_spent
     params = {"limit": str(limit)}
     if namespace:
         params["namespace"] = namespace
@@ -78,8 +128,25 @@ def boot(namespace: Optional[str] = None, limit: int = 10) -> list:
         with urllib.request.urlopen(req, timeout=_TIMEOUT) as r:
             data = json.loads(r.read().decode())
             return data.get("results", [])
-    except Exception as exc:
+    except urllib.error.HTTPError as exc:
+        # server answered: degrade at once, never retry (see recall()).
         _mark_degraded("boot", exc)
+        return []
+    except (TimeoutError, urllib.error.URLError) as exc:
+        if not _retry_spent and _retryable(exc):
+            # shares the same one-retry-per-process budget as recall().
+            _retry_spent = True
+            try:
+                with urllib.request.urlopen(req, timeout=_RETRY_TIMEOUT) as r:
+                    data = json.loads(r.read().decode())
+                    return data.get("results", [])
+            except Exception as retry_exc:
+                _mark_degraded("boot", retry_exc)
+                return []
+        _mark_degraded("boot", exc)
+        return []
+    except Exception as exc:
+        _mark_degraded("boot", exc)  # any other exception: no retry
         return []
 
 
