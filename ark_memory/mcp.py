@@ -179,7 +179,7 @@ def create_mcp_server() -> "MCPServer":
         finally:
             await db.close()
 
-    @server.tool(description="Targeted BM25 recall - AND semantics, use namespace to avoid extra stuff. Returns {results:[{id,tier,namespace,content,score}]}")
+    @server.tool(description="Targeted BM25 recall - AND semantics, use namespace to avoid extra stuff. Returns {results:[{id,tier,namespace,content,score}]}. In proxy mode, result rows may include an optional \"source\" field and the response may carry a top-level \"low_confidence\" flag.")
     async def recall(
         q: Annotated[str, "query, 1..500 chars, multi-token uses AND"],
         namespace: Annotated[Optional[str], "filter by namespace"] = None,
