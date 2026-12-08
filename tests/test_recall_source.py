@@ -72,7 +72,7 @@ def _patch_embed(monkeypatch, handler):
 
 def _embedder_vA():
     """Mock returning row A's OWN unit vector: cosine 1.0, never dropped by
-    ``sim < min_sim`` (app.py, default min_sim=0.0)."""
+    ``sim < min_sim`` (app.py recall; default min_sim=0.3 since WP-G)."""
 
     def handler(request):
         return httpx.Response(
@@ -168,9 +168,11 @@ async def test_recall_low_confidence_when_all_rows_vector_only(recall_env_db, mo
 @pytest.mark.asyncio
 async def test_recall_embedder_down_keeps_bm25_and_degraded(recall_env_db, monkeypatch):
     """Case 3: embedder unreachable -- ConnectError propagates to embed_texts'
-    except (app.py:172-177) -> None, hitting the degraded branch. BM25 rows
-    stay authoritative there: low_confidence false alongside degraded true
-    (the two flags have different meanings -- do not reconcile them)."""
+    except branch (ark_memory/app.py -- cite the anchor ``except Exception as
+    exc:`` inside ``embed_texts``, not line numbers: they drift with edits)
+    -> None, hitting the degraded branch. BM25 rows stay authoritative there:
+    low_confidence false alongside degraded true (the two flags have
+    different meanings -- do not reconcile them)."""
     await _seed_locked_fixture(recall_env_db)
     _patch_embed(monkeypatch, _down_handler)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:

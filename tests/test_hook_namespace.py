@@ -110,7 +110,9 @@ def test_recall_vector_row_formats_with_tag(monkeypatch):
         {"id": "m1", "namespace": "world", "tier": "episodic",
          "content": "vector-only fill memory body long enough to pass",
          "importance": 0.8, "source": "vector"},
-        {"id": "m2", "namespace": "world", "tier": "semantic",
+        # tier must be a real Tier value (ark_memory/models.py): working,
+        # episodic, learned, core, procedural -- "semantic" never existed.
+        {"id": "m2", "namespace": "world", "tier": "learned",
          "content": "fts-backed memory body also long enough to pass",
          "importance": 0.9, "source": "fts"},
     ]
@@ -121,6 +123,6 @@ def test_recall_vector_row_formats_with_tag(monkeypatch):
     assert out == (
         "Relevant memories:\n"
         "- [episodic] world: vector-only fill memory body long enough to pass [vec]\n"
-        "- [semantic] world: fts-backed memory body also long enough to pass"
+        "- [learned] world: fts-backed memory body also long enough to pass"
     )
     assert hook._degraded == []
