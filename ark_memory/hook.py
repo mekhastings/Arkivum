@@ -362,7 +362,9 @@ def format_memories(mems: list, header: str = "Relevant memories") -> str:
         ns = m.get("namespace", "?")
         tier = m.get("tier", "?")
         content = m.get("content", "")
-        lines.append(f"- [{tier}] {ns}: {content}")
+        # WP-H: per-row server "source" field; "vector" = ANN-leg-only low-confidence fill
+        tag = " [vec]" if m.get("source") == "vector" else ""
+        lines.append(f"- [{tier}] {ns}: {content}{tag}")
     return "\n".join(lines)
 
 
