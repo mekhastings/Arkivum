@@ -19,7 +19,7 @@ two short manual steps that remain: the API-key enforcement flip and housekeepin
 
 ## Automated deploy pipeline (no manual restarts for code)
 
-> **Branch note:** the GitHub *default branch* is `develop`, but all work
+> **Branch note:** the GitHub *default branch* is `main` (flipped 2026-12-08); all work
 > targets `main` and CI fires only on `main` pushes/PRs. Base PRs on `main`
 > explicitly (`gh pr create --base main`).
 
