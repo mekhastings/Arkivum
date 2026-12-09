@@ -1,12 +1,13 @@
 # Arkivum Memory-Record Schema (canonical)
 
 - **schema_version:** 6 (`PRAGMA user_version`; migrations in
-  `ark_memory/schema_migration.py` -- `_migrate_v6` 118-131, version bump in
+  `ark_memory/schema_migration.py` -- `_migrate_v6` 118-132, version bump in
   `apply_schema_migration`)
 - **doc_version:** 1.1
 - **date:** 2026-12-09
-- **source commit:** `417c756` (plus the in-flight batch-4xx hardening to
-  `hook.py`/`app.py` present in the working tree at verification time)
+- **source commit:** `63b2035` (plus the in-flight working-tree hardening --
+  degraded-label fix in `hook.py` and these doc updates -- present in the
+  working tree at verification time)
 
 Every claim below was verified against the code at that state. Citations are
 `file:line` or `file:symbol` (symbol preferred where lines drift). This doc is
@@ -49,7 +50,7 @@ Supporting objects: `memories_fts` is `fts5(content, namespace, tier)` with
 `tokenize='porter unicode61'` (`db.py:54`) kept in sync by three triggers
 `memories_ai/ad/au` (`db.py:55-64`); legacy `'delete'`-command triggers on old
 DBs are dropped and recreated at startup
-(`schema_migration.py:repair_legacy_fts_triggers`, 183-221).
+(`schema_migration.py:repair_legacy_fts_triggers`, 184-222).
 Index `idx_mem_ns_tier ON memories(namespace,tier,created_at)` (`db.py:67`).
 Connection pragmas (HDD-tuned): WAL, `synchronous=NORMAL`, temp_store=MEMORY,
 cache_size -8192, foreign_keys=ON, journal_size_limit 32 MiB, busy_timeout 5000
@@ -62,7 +63,9 @@ inline UPDATE (`app.py:_log_recall_hits` -- exceptions swallowed with a
 logged warning, because a hit-counter failure must never fail a read), which
 pre-v6 DBs skip silently. No recall/boot response shape emits the columns;
 `/export` (json) does include them, since it selects every column except
-the `vec` BLOB (`app.py:export_snapshot`).
+the `vec` BLOB (`app.py:export_snapshot`). The counters reflect REST
+recall/boot responses only: MCP direct-mode recall and MCP boot are not
+counted (deferred wiring, tracked in the recall-intelligence plan).
 
 ### Tier values & D5 policy
 
@@ -183,7 +186,10 @@ client retain (POST /api/retain | /api/retain_batch)
   GC hard-deletes it (`app.py:delete_memory`, `tombstone_gc.py:21-22`).
 - **spool** — The client-side retry queue at `~/.ark/spool.jsonl`
   (`ARK_SPOOL_PATH` override), bounded to the newest 500 entries
-  (`_SPOOL_MAX = 500`, `hook.py:154`). The bound bites in two places:
+  (`_SPOOL_MAX = 500`, `hook.py:_SPOOL_MAX`). With merge-on-rewrite a flush
+  can transiently write up to ~2x the cap (retries + late appends); the
+  bound self-heals on the next `_spool_append`. The bound bites in two
+  places:
   `_spool_append` truncates to the last 500 lines on every enqueue, and the
   `_spool_flush` rewrite truncates the retry list the same way -- so a long
   outage silently ages out the oldest queued items (they are dropped, not
@@ -205,14 +211,13 @@ client retain (POST /api/retain | /api/retain_batch)
   forever.
 - **hook output cap ("10x280")** — The client-side injection budget in
   `hook.py`: at most **10 memories** injected (`hook.py:format_memories`
-  stops at 10, `hook.py:414-415`; the scoped-recall fallback caps the same
-  way at `hook.py:573-575`), each capped at **280 chars** (`_clean_content`
-  returns `s[:280]`, `hook.py:390`). The `format_memories` filter chain
-  (`hook.py:393-426`): importance floor `< 0.4` skipped (`hook.py:400-401`),
-  raw file-path/noise rows skipped (`hook.py:402-405`), paths/SHA256/ssh-key
-  noise stripped from content (`hook.py:383-389`), exact-duplicate cleaned
-  content skipped (`hook.py:406-408`), cleaned length `< 15` chars
-  skipped (`hook.py:409-411`), stop at 10 entries (`hook.py:414-415`).
+  stops at 10; the scoped-recall fallback caps the same way,
+  `hook.py:inject_for_prompt`), each capped at **280 chars** (`_clean_content`
+  returns `s[:280]`, `hook.py:_clean_content`). The `format_memories`
+  filter chain (`hook.py:format_memories`): importance floor `< 0.4` skipped,
+  raw file-path/noise rows skipped, paths/SHA256/ssh-key noise stripped from
+  content (`hook.py:_clean_content`), exact-duplicate cleaned content skipped,
+  cleaned length `< 15` chars skipped, stop at 10 entries.
 - **EGM** — Not defined anywhere in the repo; it appears exactly once, in the
   admin guide's scope-cut note ("Deliberately cut (EGM zoom-out): revision
   history, undo, optimistic version guards", `admin_guide.md`
@@ -256,7 +261,7 @@ client retain (POST /api/retain | /api/retain_batch)
   `last_recalled_at INTEGER` nullable -- `schema_migration.py:_migrate_v6`).
   Migrations run in one `BEGIN IMMEDIATE` transaction, are idempotent, and
   verify their own changes before bumping `user_version`
-  (`schema_migration.py:apply_schema_migration`, 143-167).
+  (`schema_migration.py:apply_schema_migration`, 144-168).
 - **Pre-v3/v4/v5/v6 DBs degrade gracefully.** A pre-v6 DB simply skips hit
   logging (`_log_recall_hits` guards on column presence). Read and write paths probe
   `PRAGMA table_info(memories)` and guard on column existence: dedup only
