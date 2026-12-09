@@ -40,6 +40,14 @@ const DEGRADED_LOG_INTERVAL_MS = 60_000;
 let lastDegradedLogAt = 0;
 let keyMissingLogged = false;
 
+/** Test hook (EGM N5): reset the module-global throttle state so each unit
+ *  test starts from a clean slate (tests.mjs calls this in beforeEach).
+ *  Production code never calls this; runtime behavior is unchanged. */
+export function __resetThrottleState(): void {
+  lastDegradedLogAt = 0;
+  keyMissingLogged = false;
+}
+
 function logDegradedThrottled(reason: string): void {
   const now = Date.now();
   if (now - lastDegradedLogAt < DEGRADED_LOG_INTERVAL_MS) return;

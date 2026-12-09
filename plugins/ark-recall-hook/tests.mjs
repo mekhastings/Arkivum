@@ -6,22 +6,41 @@
  *     imports below just work.
  *   - Node 22.6–22.17: add --experimental-strip-types.
  *
- * index.ts (plugin wiring) is intentionally NOT covered here: it imports
- * @opencode/plugin and needs a live host (see probe.mjs + README).
+ * index.ts itself (plugin wiring) is still NOT covered here: it imports
+ * @opencode/plugin and needs a live host (see probe.mjs + README). Its
+ * host-independent pure helpers live in helpers.ts and ARE covered below
+ * (EGM round-1 M1); index.ts re-exports them for host-side consumers.
  *
- * Ordering note: the "degraded" tests rely on recall.ts's 60s log throttle,
- * so the non-2xx test (which asserts the degraded line) must be declared
- * BEFORE the connection-refused test (which only asserts fail-open []).
+ * recall.ts throttle state is module-global, so every test starts from a
+ * clean slate via __resetThrottleState() in beforeEach (EGM round-1 N5) —
+ * no declaration-order coupling between the degraded/fail-open tests.
  */
-import test from "node:test";
+import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
 
 import { matches } from "./patterns.ts";
 import { formatMemories } from "./format.ts";
-import { recall } from "./recall.ts";
+import { recall, __resetThrottleState } from "./recall.ts";
+import {
+  hashCommand,
+  toolIdOf,
+  commandOf,
+  sessionIdOf,
+  seenCommand,
+  pickChannel,
+  SHELL_TOOL_IDS,
+  DEDUPE_CAP,
+  SESSION_CAP,
+} from "./helpers.ts";
 import { startMockServer } from "./mock-server.mjs";
+
+// EGM N5: throttle state is module-global; reset before every test so the
+// recall assertions below don't depend on declaration order.
+beforeEach(() => {
+  __resetThrottleState();
+});
 
 // --- patterns ---------------------------------------------------------------
 
@@ -190,4 +209,93 @@ test("recall: fail-open on connection refused", async () => {
     ARK_MEMORY_URL: `http://127.0.0.1:${port}`,
   });
   assert.deepEqual(results, []);
+});
+
+// --- helpers (host-independent pure logic re-exported by index.ts, EGM M1) --
+
+test("helpers: hashCommand is deterministic base36 (dedupe only)", () => {
+  const h = hashCommand("git push --force");
+  assert.equal(typeof h, "string");
+  assert.ok(h.length > 0);
+  assert.equal(h, hashCommand("git push --force"));
+  assert.notEqual(h, hashCommand("git push --force origin main"));
+});
+
+test("helpers: toolIdOf field-order fallback and non-shell rejection", () => {
+  assert.equal(toolIdOf({ tool: "bash" }), "bash");
+  assert.equal(toolIdOf({ tool: "", toolID: "shell" }), "shell");
+  assert.equal(toolIdOf({ toolID: "", toolId: "bash" }), "bash");
+  assert.equal(toolIdOf({ toolId: "", name: "shell" }), "shell");
+  // non-string candidates are skipped, later fields still win
+  assert.equal(toolIdOf({ tool: 42, name: "bash" }), "bash");
+  assert.equal(toolIdOf(null), undefined);
+  assert.equal(toolIdOf({}), undefined);
+  // the handler only acts on shell tool ids (SHELL_TOOL_IDS gate)
+  assert.ok(SHELL_TOOL_IDS.has("bash"));
+  assert.ok(SHELL_TOOL_IDS.has("shell"));
+  assert.ok(!SHELL_TOOL_IDS.has("read"));
+  assert.ok(!SHELL_TOOL_IDS.has("edit"));
+  assert.ok(!SHELL_TOOL_IDS.has("bash_output"));
+});
+
+test("helpers: commandOf non-object input / missing command -> undefined", () => {
+  assert.equal(commandOf(null), undefined);
+  assert.equal(commandOf({}), undefined);
+  assert.equal(commandOf({ input: "git push" }), undefined); // input not an object
+  assert.equal(commandOf({ input: null }), undefined);
+  assert.equal(commandOf({ input: { command: 42 } }), undefined);
+  assert.equal(commandOf({ input: { command: "git push" } }), "git push");
+});
+
+test("helpers: commandOf blank/whitespace-only command is a no-op", () => {
+  // The handler treats blank commands as no-ops; commandOf folds the trim
+  // check in so the behavior is testable in one place (EGM M1 test 3).
+  assert.equal(commandOf({ input: { command: "" } }), undefined);
+  assert.equal(commandOf({ input: { command: "   \t  " } }), undefined);
+});
+
+test("helpers: sessionIdOf presence/absence", () => {
+  assert.equal(sessionIdOf({ sessionID: "s1" }), "s1");
+  assert.equal(sessionIdOf({ sessionID: "", session: { id: "s2" } }), "s2");
+  assert.equal(sessionIdOf({ session: { id: "s2" } }), "s2");
+  assert.equal(sessionIdOf({}), undefined);
+  assert.equal(sessionIdOf(null), undefined);
+  assert.equal(sessionIdOf({ session: {} }), undefined);
+});
+
+test("helpers: seenCommand dedupes per session and evicts at DEDUPE_CAP", () => {
+  const seen = new Map();
+  const h = hashCommand("git push --force");
+  // first sight: not a duplicate; second: duplicate
+  assert.equal(seenCommand(seen, "s1", h), false);
+  assert.equal(seenCommand(seen, "s1", h), true);
+  // dedupe is per session key
+  assert.equal(seenCommand(seen, "s2", h), false);
+
+  // cap: fill to DEDUPE_CAP, then one more -> oldest evicted, newest kept
+  const seen2 = new Map();
+  for (let i = 0; i < DEDUPE_CAP; i++) {
+    assert.equal(seenCommand(seen2, "s1", `h${i}`), false);
+  }
+  assert.equal(seen2.get("s1").size, DEDUPE_CAP);
+  assert.equal(seenCommand(seen2, "s1", "h64"), false);
+  assert.equal(seen2.get("s1").size, DEDUPE_CAP);
+  assert.equal(seen2.get("s1").has("h0"), false); // oldest-inserted evicted
+  assert.equal(seen2.get("s1").has("h64"), true); // newest kept
+  assert.equal(seenCommand(seen2, "s1", "h1"), true); // still deduped
+});
+
+test("helpers: seenCommand bounds tracked sessions at SESSION_CAP (EGM N1)", () => {
+  const seen = new Map();
+  for (let i = 0; i < SESSION_CAP + 1; i++) {
+    seenCommand(seen, `s${i}`, `h${i}`);
+  }
+  assert.ok(seen.size <= SESSION_CAP, `seen map size was ${seen.size}`);
+  assert.equal(seen.has("s0"), false); // oldest-inserted session evicted
+  assert.equal(seen.has(`s${SESSION_CAP}`), true); // newest kept
+});
+
+test("helpers: pickChannel routes by sessionID presence", () => {
+  assert.equal(pickChannel("ses_1"), "direct"); // channel A
+  assert.equal(pickChannel(undefined), "pending"); // channel B
 });

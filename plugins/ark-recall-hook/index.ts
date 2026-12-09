@@ -18,7 +18,8 @@
  *   carries sessionID (dist/promise/session.d.ts).
  * - ctx.session.instructions.entry.put({ sessionID, key, value }) follows
  *   the approved design; it is Experimental API, so it is accessed
- *   defensively (optional chaining) and a missing shape degrades to no-op.
+ *   defensively and a missing shape or a throwing put degrades to no-op
+ *   plus one throttled "ark: recall injection unavailable (...)" log line.
  *
  * Tool-id assumption: the shell tool id is "bash" or "shell" — BOTH are
  * accepted defensively until the live probe (probe.mjs) confirms which one
@@ -28,84 +29,76 @@ import { Plugin } from "@opencode/plugin";
 import { matches } from "./patterns.ts";
 import { recall } from "./recall.ts";
 import { formatMemories } from "./format.ts";
+import {
+  SHELL_TOOL_IDS,
+  hashCommand,
+  toolIdOf,
+  commandOf,
+  sessionIdOf,
+  seenCommand,
+  pickChannel,
+} from "./helpers.ts";
 
-/** Tool ids accepted as "the shell tool" (probe-confirm; both accepted). */
-const SHELL_TOOL_IDS: ReadonlySet<string> = new Set(["bash", "shell"]);
-/** Per-session dedupe cap; oldest entry evicted when full. */
-const DEDUPE_CAP = 64;
 /** Pending-map key used when an event carries no session id (channel B). */
 const PENDING_KEY_NO_SESSION = "__no-session__";
 
-/** djb2 — dedupe only; collisions are acceptable (worst case: one skipped
- *  re-injection of the same command class). */
-function hashCommand(command: string): string {
-  let h = 5381;
-  for (let i = 0; i < command.length; i++) {
-    h = ((h << 5) + h + command.charCodeAt(i)) | 0;
-  }
-  return (h >>> 0).toString(36);
-}
+/** EGM round-1 M1: the host-independent pure helpers live in helpers.ts
+ *  (unit-tested there); re-exported here so consumers can import them from
+ *  the plugin module itself. */
+export {
+  hashCommand,
+  toolIdOf,
+  commandOf,
+  sessionIdOf,
+  seenCommand,
+  pickChannel,
+} from "./helpers.ts";
 
-function toolIdOf(event: unknown): string | undefined {
-  const e = event as
-    | { tool?: unknown; toolID?: unknown; toolId?: unknown; name?: unknown }
-    | null;
-  if (!e) return undefined;
-  for (const candidate of [e.tool, e.toolID, e.toolId, e.name]) {
-    if (typeof candidate === "string" && candidate !== "") return candidate;
-  }
-  return undefined;
-}
-
-function commandOf(event: unknown): string | undefined {
-  const input = (event as { input?: unknown } | null)?.input;
-  if (typeof input !== "object" || input === null) return undefined;
-  const command = (input as { command?: unknown }).command;
-  return typeof command === "string" ? command : undefined;
-}
-
-function sessionIdOf(event: unknown): string | undefined {
-  const e = event as { sessionID?: unknown; session?: { id?: unknown } } | null;
-  if (!e) return undefined;
-  if (typeof e.sessionID === "string" && e.sessionID !== "") return e.sessionID;
-  if (typeof e.session?.id === "string" && e.session.id !== "") return e.session.id;
-  return undefined;
+/** EGM N4: at most one "recall injection unavailable" line per 60s (same
+ *  throttle pattern as recall.ts's degraded log). */
+const INJECT_LOG_INTERVAL_MS = 60_000;
+let lastInjectUnavailableLogAt = 0;
+function logInjectionUnavailable(reason: string): void {
+  const now = Date.now();
+  if (now - lastInjectUnavailableLogAt < INJECT_LOG_INTERVAL_MS) return;
+  lastInjectUnavailableLogAt = now;
+  console.log(`ark: recall injection unavailable (${reason})`);
 }
 
 export default Plugin.define({
   id: "ark-recall-hook",
   async setup(ctx) {
-    /** channel A dedupe: session key -> seen command hashes (capped). */
+    /** channel A dedupe: session key -> seen command hashes. Bounds both
+     *  axes (EGM N1): per-session cap inside seenCommand, plus oldest-
+     *  inserted session eviction beyond SESSION_CAP. */
     const seen = new Map<string, Set<string>>();
-    /** channel B fallback: session key -> pending blocks, drained by the
-     *  context hook when the execute.before event had no sessionID. */
+    /** channel B fallback: blocks parked when an execute.before event had no
+     *  sessionID. NEVER injected cross-session (EGM N2): the context hook
+     *  drops unattributable entries on drain. */
     const pending = new Map<string, string[]>();
     let injectCounter = 0;
     const disposers: Array<() => void> = [];
 
-    /** Returns true when the command was already seen for this session. */
-    const alreadySeen = (sessionKey: string, hash: string): boolean => {
-      let hashes = seen.get(sessionKey);
-      if (!hashes) {
-        hashes = new Set<string>();
-        seen.set(sessionKey, hashes);
-      }
-      if (hashes.has(hash)) return true;
-      if (hashes.size >= DEDUPE_CAP) {
-        const oldest = hashes.values().next().value;
-        if (oldest !== undefined) hashes.delete(oldest);
-      }
-      hashes.add(hash);
-      return false;
-    };
-
     const putInstruction = async (sessionID: string, block: string): Promise<void> => {
+      // Defensive access (Experimental upstream API): a missing shape or a
+      // throwing put degrades to no-op plus ONE throttled log line
+      // (EGM N4 — previously silent optional chaining + empty catch).
+      const entry = ctx.session?.instructions?.entry;
+      const put = entry?.put;
+      if (typeof put !== "function") {
+        logInjectionUnavailable("instructions entry API missing");
+        return;
+      }
       injectCounter += 1;
-      await ctx.session?.instructions?.entry?.put?.({
-        sessionID,
-        key: `ark-recall:${injectCounter}`,
-        value: block,
-      });
+      try {
+        await put.call(entry, {
+          sessionID,
+          key: `ark-recall:${injectCounter}`,
+          value: block,
+        });
+      } catch (err) {
+        logInjectionUnavailable(err instanceof Error ? err.message : String(err));
+      }
     };
 
     const handler = async (event: unknown): Promise<void> => {
@@ -118,23 +111,24 @@ export default Plugin.define({
 
         const sessionID = sessionIdOf(event);
         const sessionKey = sessionID ?? PENDING_KEY_NO_SESSION;
-        if (alreadySeen(sessionKey, hashCommand(command))) return;
+        if (seenCommand(seen, sessionKey, hashCommand(command))) return;
 
         const results = await recall(command);
         if (results.length === 0) return;
         const block = formatMemories(results);
         if (block === "") return;
 
-        if (sessionID === undefined) {
-          // Channel B (fallback): no sessionID on the event — hold the block
-          // for the context hook instead of dropping it.
+        if (pickChannel(sessionID) === "pending") {
+          // Channel B (fallback): no sessionID on the event — park the block
+          // for the context hook. It is NEVER injected into an unrelated
+          // session (EGM N2); the context hook drops it on drain.
           const blocks = pending.get(sessionKey) ?? [];
           blocks.push(block);
           pending.set(sessionKey, blocks);
           return;
         }
         // Channel A (primary): append-only instruction injection.
-        await putInstruction(sessionID, block);
+        await putInstruction(sessionID as string, block);
       } catch {
         // Never throw, never mutate event.input (oracle ruling, CLASS 1).
       }
@@ -143,23 +137,31 @@ export default Plugin.define({
     const contextHandler = async (event: unknown): Promise<void> => {
       try {
         const sessionID = sessionIdOf(event);
-        const keys =
-          sessionID === undefined
-            ? [...pending.keys()]
-            : [sessionID, PENDING_KEY_NO_SESSION];
-        for (const key of keys) {
-          const blocks = pending.get(key);
-          if (blocks === undefined || blocks.length === 0) continue;
-          pending.delete(key);
-          if (sessionID === undefined) {
+        if (sessionID === undefined) {
+          // Nothing to attribute: drop parked blocks instead of letting them
+          // pile up (EGM N2 keeps them out of unrelated sessions anyway).
+          if (pending.size > 0) {
             console.log(
-              "ark: recall-hook dropping pending blocks (context event has no sessionID)",
+              "ark: recall-hook dropping parked blocks (context event has no sessionID)",
             );
-            continue;
+            pending.clear();
           }
+          return;
+        }
+        // Drain ONLY blocks parked for THIS session. The anonymous
+        // __no-session__ bucket is dropped with a log line, never injected
+        // cross-session (EGM N2 — guarantees no misattribution).
+        const blocks = pending.get(sessionID);
+        if (blocks !== undefined && blocks.length > 0) {
+          pending.delete(sessionID);
           for (const block of blocks) {
             await putInstruction(sessionID, block);
           }
+        }
+        if (pending.delete(PENDING_KEY_NO_SESSION)) {
+          console.log(
+            "ark: recall-hook dropping anonymous parked block(s) (no session attribution)",
+          );
         }
       } catch {
         // Never throw.
