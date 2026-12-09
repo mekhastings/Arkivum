@@ -93,9 +93,15 @@ already lives in the server's asyncio loop; this is the nightly-only part.
 
 ```cron
 15 3 * * * cd /opt/ark-memory && .venv/bin/python scripts/nightly_maintenance.py >> /tmp/ark-nightly.log 2>&1
+25 3 * * * cd /opt/ark-memory && .venv/bin/python scripts/nightly_promotion.py >> /tmp/ark-promote.log 2>&1
 ```
 
 (Or a root-owned `/etc/cron.d/ark-memory` file with a `service-user` user field.)
+
+The second line (WP-J2 digest promotion) runs 10 minutes after maintenance so
+the TTL purge has finished first; it promotes proven digests (`recall_hits >= 1`
+within their ttl window) from the working to the episodic tier. Both lines are
+**operator-installed** — CI never touches the crontab.
 
 ## Verification snapshot
 
