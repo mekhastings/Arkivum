@@ -48,9 +48,10 @@ _retry_spent = False  # module flag: ONE retry per PROCESS, never reset -- for
 # load (app.py:60-64); the retry window 0.5+4.0=4.5s covers a cold HTTP server
 # but NOT a cold embedder model. Worst-case fan-out (verified): inject_for_prompt
 # issues up to 8 namespace recalls (resolved + world + coding + project:{slug} +
-# up to 4 keyword namespaces music/art/visual-media/planning; hook.py:404-423;
-# the len(all_mems) >= 10 break at hook.py:429 never fires when all return
-# empty) plus 1 cross-namespace fallback recall (hook.py:436) = 9 urlopen calls.
+# up to 4 keyword namespaces music/art/visual-media/planning; the
+# per-namespace recall loop in inject_for_prompt -- the len(all_mems) >= 10
+# break there never fires when all return empty) plus 1 cross-namespace
+# fallback recall (also in inject_for_prompt) = 9 urlopen calls.
 # Worst case with the one-retry budget = 0.5 + 4.0 + 8x0.5 = ~8.5s per --prompt
 # invocation. Connection-refused fails fast and is never retried (near-instant);
 # a server that hangs long enough to burn 0.5s produces a connect-phase timeout,
@@ -173,7 +174,10 @@ def _spool_append(payload: dict) -> None:
         pass
     lines.append(json.dumps(payload, ensure_ascii=False))
     lines = lines[-_SPOOL_MAX:]
-    tmp = path + ".tmp"
+    # Per-process tmp name: two hook processes on one machine must never
+    # write the SAME .tmp file -- concurrent writers to one tmp corrupt lines
+    # that are silently dropped on read. os.replace stays atomic.
+    tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
@@ -211,9 +215,11 @@ _BATCH_TIMEOUT = 15.0  # batches are slower than single retains; a timeout
                        # keeps the chunk for the next flush (dedup = idempotent)
 
 # Post-hardening finding 7: 403 (forbidden) and 422 (unprocessable) are
-# PERMANENT batch-wide refusals -- the server will refuse again, so drop the
-# chunk instead of retrying forever. 401 stays RETRYABLE: a misconfigured key
-# can be fixed later, and exact-dedup makes re-sends idempotent.
+# PERMANENT batch-wide refusals -- the server will refuse again, so neither
+# is retried forever: 403 drops the chunk (degraded mark + stderr warning);
+# 422 falls back to per-item singles so one malformed item cannot poison the
+# rest of the chunk (see _spool_flush). 401 stays RETRYABLE: a misconfigured
+# key can be fixed later, and exact-dedup makes re-sends idempotent.
 # NOTE (M5): the single-vs-batch path asymmetry is deliberate -- a single
 # retain 422 ('rejected') is terminal and never spooled; a batch-wide 422 is
 # NOT treated as terminal for the chunk because FastAPI validates the whole
@@ -293,13 +299,23 @@ def _spool_flush() -> int:
                     "ark: batch rejected (HTTP 422) -- retrying items individually",
                     file=sys.stderr,
                 )
+                dropped = 0
                 for payload in chunk:
                     result = _post_retain(payload)
                     if result == "ok":
                         delivered += 1
                     elif result == "fail":
                         retry.append(payload)
-                    # 'rejected' -> per-item 422 never_persist: permanent drop
+                    else:
+                        # 'rejected' -> per-item 422 never_persist: permanent
+                        # drop, but tallied -- a silent drop is
+                        # operator-invisible, so one summary line goes out.
+                        dropped += 1
+                if dropped:
+                    print(
+                        f"ark: {dropped} item(s) permanently rejected -- dropped",
+                        file=sys.stderr,
+                    )
                 continue
             # Other permanent code (403): keep the finding-7 drop posture, but
             # first mark degraded so operators get a visible signal.
@@ -328,9 +344,29 @@ def _spool_flush() -> int:
             else:
                 retry.append(payload)  # 'error' or unknown: re-send next flush
     remaining = [json.dumps(p, ensure_ascii=False) for p in retry[-_SPOOL_MAX:]]
+    # Merge-on-rewrite: appends that landed DURING the network I/O window
+    # above are not in this flush's original snapshot (`lines`), and a blind
+    # rewrite from the stale snapshot would silently lose them (lost update,
+    # no dead-letter). Re-read the spool and keep every line not present
+    # verbatim in the snapshot, AFTER the retry lines (order: retries first,
+    # then late-appends). A verbatim-duplicate line may be re-sent
+    # redundantly -- safe, because the server exact-dedups retains.
+    try:
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                current = [ln for ln in f.read().splitlines() if ln.strip()]
+            snapshot = set(lines)
+            late = [ln for ln in current if ln not in snapshot]
+        else:
+            late = []  # file vanished mid-flush: proceed with retries only
+    except OSError:
+        late = []  # unreadable mid-flush: proceed with retries only
+    remaining.extend(late)
     try:
         if remaining:
-            tmp = path + ".tmp"
+            # Per-process tmp name: a concurrent _spool_append from another
+            # process must never share this rewrite's tmp file.
+            tmp = f"{path}.{os.getpid()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write("\n".join(remaining) + "\n")
             os.replace(tmp, path)
