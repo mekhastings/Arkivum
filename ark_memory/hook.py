@@ -210,10 +210,18 @@ _BATCH_MAX = 100     # server contract: /api/retain_batch accepts 1-100 items
 _BATCH_TIMEOUT = 15.0  # batches are slower than single retains; a timeout
                        # keeps the chunk for the next flush (dedup = idempotent)
 
+# Post-hardening finding 7: 403 (forbidden) and 422 (unprocessable) are
+# PERMANENT batch-wide refusals -- the server will refuse again, so drop the
+# chunk instead of retrying forever. 401 stays RETRYABLE: a misconfigured key
+# can be fixed later, and exact-dedup makes re-sends idempotent.
+_BATCH_PERMANENT_CODES = frozenset({403, 422})
 
-def _post_retain_batch(payloads: list) -> "dict | None":
+
+def _post_retain_batch(payloads: list):
     """POST a retain batch. Returns {index: status} (status in created /
-    duplicate / rejected / error) or None on transport failure. Never raises."""
+    duplicate / rejected / error), None on transport/retryable failure, or a
+    {"__batch_rejected__": True, "code": ...} sentinel on batch-wide
+    permanent refusal (403/422 -- finding 7). Never raises."""
     data = json.dumps({"items": payloads}).encode("utf-8")
     req = urllib.request.Request(
         f"{_base_url()}/api/retain_batch",
@@ -225,6 +233,12 @@ def _post_retain_batch(payloads: list) -> "dict | None":
         with urllib.request.urlopen(req, timeout=_BATCH_TIMEOUT) as r:
             body = json.loads(r.read().decode())
         return {item.get("index"): item.get("status") for item in body.get("results", [])}
+    except urllib.error.HTTPError as exc:
+        if exc.code in _BATCH_PERMANENT_CODES:
+            # permanent batch-wide refusal: caller drops the chunk
+            return {"__batch_rejected__": True, "code": exc.code}
+        _mark_degraded("spool_flush", exc)  # retryable (401/408/429/5xx)
+        return None
     except Exception as exc:
         _mark_degraded("spool_flush", exc)
         return None
@@ -235,7 +249,8 @@ def _spool_flush() -> int:
     Returns delivered count. Client contract (admin_guide.md): drop 'rejected'
     (never_persist) items permanently; 'error' items were NOT persisted and
     are re-sent on the next flush; a batch transport failure keeps the whole
-    chunk. Stdlib-only."""
+    chunk, but a batch-wide permanent refusal (HTTP 403/422) drops it with a
+    warning. Stdlib-only."""
     path = _spool_path()
     if not os.path.isfile(path):
         return 0
@@ -255,10 +270,20 @@ def _spool_flush() -> int:
     for start in range(0, len(payloads), _BATCH_MAX):
         chunk = payloads[start:start + _BATCH_MAX]
         statuses = _post_retain_batch(chunk)
+        if isinstance(statuses, dict) and statuses.get("__batch_rejected__"):
+            # permanent batch-wide refusal (403/422, finding 7): drop the
+            # chunk entirely; nothing else in it can succeed either.
+            print(
+                f"ark: batch rejected by server (HTTP {statuses.get('code')}) "
+                f"-- dropping chunk of {len(chunk)} item(s)",
+                file=sys.stderr,
+            )
+            continue
         if statuses is None:
-            # transport failure OR batch-wide HTTP error (e.g. 401): keep the
-            # whole chunk -- a misconfigured key can be fixed later and the
-            # items are idempotent via exact-dedup, so nothing is lost.
+            # transport failure or retryable batch-wide HTTP error (401, 408,
+            # 429, 5xx): keep the whole chunk -- a misconfigured key can be
+            # fixed later and the items are idempotent via exact-dedup, so
+            # nothing is lost. (Permanent 403/422 are dropped above.)
             retry.extend(chunk)
             continue
         for i, payload in enumerate(chunk):
