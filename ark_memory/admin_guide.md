@@ -38,7 +38,7 @@ state:
 - **Live:** `recall_tier_multipliers` (added Phase 6 / WP-G) -- per-tier
   multipliers applied to the `/api/recall` fusion score (unknown tier falls
   back to 1.0; `_load_tier_multipliers` / `_TIER_MULTIPLIERS`,
-  `app.py:115-141`, applied at `app.py:1263`). Shipped values: core 1.5,
+  `app.py:115-141`, applied in the recall fusion loop at `app.py:1299`). Shipped values: core 1.5,
   procedural 1.5, learned 1.25, episodic 1.0, working 0.8. Same
   guarded-load pattern as `decay_rate`: missing/malformed or non-positive
   values fall back to the shipped defaults.
@@ -75,7 +75,7 @@ Phase 4 item.
 ## Privacy at ingest (Phase 1)
 
 `POST /api/retain` scrims secrets before storage (decision D3: scrim-only,
-never reject -- the hook spool retries 4xx forever). The pinned pattern
+never reject -- a rejection would strand the payload client-side). The pinned pattern
 inventory (v1, `ark_memory/redaction.py`) covers PEM private keys, AWS
 access keys, GitHub tokens (`ghp_`/`github_pat_`), `sk-` API keys, generic
 `Bearer` tokens, and long hex secrets; matches become greppable
@@ -88,15 +88,18 @@ on ordinary memories); path stripping stays at inject time
 operates on stored (scrirmed) text.
 
 `metadata.never_persist = true` is honored server-side: the retain is
-refused with 422 and nothing is stored, queued, or retried. The marker is
-strict -- only the JSON boolean `true` counts (`1`/`"true"` do not).
+refused with 422 (the check is the first thing `app.py:_retain_one` does)
+and nothing is stored, queued, or retried. The marker is strict -- only the
+JSON boolean `true` counts (`1`/`"true"` do not).
 **Out of server control (documented per plan):** client-side surfaces -- the
 hook's local spool (`~/.ark/spool.jsonl`) and harness session logs -- can
 still contain the content before it ever reaches the server. Clear those
 locally if a memory must not exist anywhere. (Note for client authors: a
-422 refusal is terminal for the row -- the hook's generic spool would retry
-it forever, so never-persist clients must drop the payload locally, not
-rely on server retries.)
+422 refusal is terminal for the row on every hook path -- a single
+retain's 422 is never spooled (`hook.py:_post_retain` returns `'rejected'`),
+and a batch-wide 422 falls back to per-item singles whose per-item 422s are
+dropped (`hook.py:_spool_flush`). Never-persist clients must drop the
+payload locally, not rely on server retries.)
 
 **Known limitation:** the scrim pass covers `content` only. Secrets placed
 in `metadata` values are stored verbatim (the plan scoped ingest scrubbing
@@ -142,12 +145,8 @@ the original stays restorable.
   disk-full) and must be re-sent in the next flush -- a 201 carrying
   per-item `error` statuses is not a transport failure, so a retry loop
   keyed on HTTP status alone would silently lose them. Retries are
-  idempotent via exact-dedup. Exception (post-hardening finding 7): a
-  batch-wide HTTP **403 or 422** is a permanent refusal -- the hook drops
-  the whole chunk with a one-line stderr warning instead of keeping it.
-  Everything else (401, 408, 429, 5xx, timeouts, transport failure) keeps
-  the chunk for the next flush; 401 stays retryable because a misconfigured
-  key can be fixed later and re-sends are idempotent.
+  idempotent via exact-dedup. Batch-wide 4xx refusals get their own
+  handling -- see next section.
 - **Concurrency gate (D1):** `tests/concurrency_stress_test.py` is a
   one-shot harness (not part of pytest) driving the real app through
   `get_db` (production pragmas) with HDD-class commit latency injected,
@@ -163,6 +162,44 @@ the original stays restorable.
   artifact is not over-read: recall's embedder/ANN branch stays dark (no
   embedder service in the replica), and no scenario races a 100-item batch
   against single writers -- add that as an S4 before any future re-gate.
+
+### Batch-wide 4xx refusals (post-hardening finding 7)
+
+"Finding 7" comes from the post-hardening review of the Phase 3 batch path
+(the label is kept in `hook.py` comments): a flush retry loop keyed on HTTP
+status alone is wrong at both ends -- a *permanent* refusal retried forever
+poisons the spool, while a *validation* refusal destroys items that were
+never individually judged. `hook.py:_spool_flush` now branches on the
+batch-wide status:
+
+- **422 -- FastAPI whole-body validation, NOT a per-item verdict.**
+  `RetainBatchRequest` validates the ENTIRE body before the endpoint runs
+  (`models.py`: items are `RetainRequest`s -- content <= 10000 chars,
+  namespace charset `^[a-z0-9:_\-\.]+$`), so ONE malformed item rejects the
+  whole batch with 422. (The endpoint itself always answers 201 for a
+  well-formed batch; auth failure is 401 from `require_api_key`, never
+  422.) The hook does NOT drop the chunk: it prints
+  `ark: batch rejected (HTTP 422) -- retrying items individually` on stderr
+  and re-sends the chunk as per-item singles. Each item then gets its own
+  verdict: `ok` delivered, `rejected` (per-item `never_persist` 422) dropped
+  permanently, `fail` kept for the next flush -- the good items still ship.
+- **403 (or any other code in `hook.py:_BATCH_PERMANENT_CODES`)** -- the
+  server will refuse again, so the chunk is dropped, but only after
+  `_mark_degraded("spool_flush", ...)` records a visible degraded signal;
+  stderr carries `ark: batch rejected by server (HTTP 403) -- dropping
+  chunk of N item(s)`.
+- **Everything else (401, 408, 429, 5xx, timeouts, transport failure)**
+  keeps the whole chunk for the next flush. 401 stays retryable because a
+  misconfigured key can be fixed later and re-sends are idempotent via
+  exact-dedup.
+
+**No dead-letter store.** A dropped chunk (403 path) or dropped item
+(per-item 422) exists nowhere on the client after the drop, and there is no
+retry queue for it. Recovery is manual: the harness session logs (or the
+operator's own record of what was sent) are the only remaining copies --
+re-send by hand if the content is still wanted. The stderr warnings above
+are the only in-band signal that a drop happened; watch hook stderr for
+`ark: batch rejected`.
 
 ## Ranking decay & contradiction detection (Phase 4)
 
