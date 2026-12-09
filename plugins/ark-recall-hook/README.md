@@ -17,7 +17,8 @@ shell command (`git push --force`, `rm -rf`, `ssh`, mutating `curl`,
 | File | Role |
 |---|---|
 | `package.json` | Plugin manifest. Sole dep: `@opencode/plugin` (`"latest"` — resolved to 2.5.0 at build time; the `latest` tag is not pinned, so version resolution is uncertain across installs). |
-| `index.ts` | The plugin: `Plugin.define({ id: "ark-recall-hook", setup })`, registers `ctx.tool.hook("execute.before", ...)` + channel-B `ctx.session.hook("context", ...)`. |
+| `index.ts` | The plugin: `Plugin.define({ id: "ark-recall-hook", setup })`, registers `ctx.tool.hook("execute.before", ...)` + channel-B `ctx.session.hook("context", ...)`. Re-exports the pure helpers below. |
+| `helpers.ts` | Pure host-independent helpers (event-shape readers, djb2 hash, dedupe/session-cap map, channel picker) — unit-tested directly; `index.ts` needs a live host, so the testable logic lives here. |
 | `patterns.ts` | Pure command-class regex rules (`matches(cmd) -> {id} \| null`). |
 | `recall.ts` | Pure fail-open client for `GET /api/recall` (500 ms timeout, no retry, degraded-log throttle). |
 | `format.ts` | Pure renderer: header + up to 3 `- [<tier>] <namespace>: <content>` lines, ~600-char cap. |
@@ -61,12 +62,16 @@ Assumed / probe-required (documented risk, defensive code in place):
   `{ command: string }`.
 - **`sessionID` presence** on the execute.before event is undocumented-risk:
   channel A (direct `instructions.entry.put`) is used when present; when
-  absent, channel B stores the block in a session-keyed pending map and the
-  `context` hook drains it (kept minimal; blocks are dropped — with one log
-  line — if the context event also lacks a sessionID).
+  absent, channel B parks the block in the anonymous `__no-session__`
+  pending bucket. The `context` hook **never** drains that bucket into an
+  unrelated session — unattributable parked blocks are dropped with one log
+  line on the next drain (EGM N2: no cross-session misattribution), so until
+  the probe confirms `sessionID` presence, channel B is effectively log-only.
 - **`ctx.session.instructions.entry.put({ sessionID, key, value })`** follows
   the approved design; the API is marked Experimental upstream, so it is
-  accessed with optional chaining and degrades to a no-op if absent.
+  accessed defensively: a missing shape or a throwing `put` degrades to a
+  no-op plus ONE throttled `ark: recall injection unavailable (...)` log
+  line (at most one per 60s — EGM N4).
 
 ## Probe instructions (manual — needs a live opencode)
 
@@ -119,7 +124,7 @@ curl "http://127.0.0.1:8781/api/recall?q=git%20push&limit=3"
 For the full plugin demo: install per above, set
 `ARK_MEMORY_URL=http://127.0.0.1:8781` and any non-empty `ARK_API_KEY` in the
 opencode server env, then ask the agent to run `git push --force` (or `rm -rf
-/tmp/x`). Expect a `ark-recall:<n>` instruction block at the next step
+/tmp/x`). Expect an `ark-recall:<n>` instruction block at the next step
 boundary (T+1), containing the mock lesson. Ctrl-C in terminal 1 prints the
 request count.
 
@@ -132,8 +137,11 @@ node --test plugins/ark-recall-hook/tests.mjs
 - Node >= 22.18: type-stripping is on by default; the `.ts` imports work.
 - Node 22.6–22.17: use `node --experimental-strip-types --test ...`.
 
-Covers the pure modules only (`patterns`, `format`, `recall` incl. mock
-server, fail-open paths). `index.ts` wiring needs a live host — see probe.
+Covers the pure modules (`patterns`, `format`, `recall` incl. mock server,
+fail-open paths) and the host-independent helpers re-exported by `index.ts`
+(via `helpers.ts`: event-shape readers, dedupe/session caps, channel
+picker). The plugin wiring itself (hook registration, live injection) still
+needs a live host — see probe.
 
 ## Rollback
 
@@ -167,5 +175,8 @@ when the design doc is available:
   the command's one-shot per session (no retry storm, but a later successful
   recall for the exact same command won't re-inject).
 - `djb2` hashing for dedupe can collide (worst case: one skipped re-injection).
+- No coverage for `wget` / `Invoke-RestMethod` (or other fetch-style commands
+  outside the design regex list) — documented limit; extend `patterns.ts` if
+  a class must be added.
 - Channel B is a fallback of last resort; prefer confirming `sessionID`
   presence via the probe.
