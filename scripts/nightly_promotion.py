@@ -43,7 +43,10 @@ def digest_candidates(db, now: float):
     """Working-tier digests with >= 1 hit inside their own ttl window.
 
     Returns None for pre-v6 DBs (hit-counter columns absent); otherwise a
-    list of (id, kind, hits, ttl_seconds, last_recalled_at). Read-only."""
+    list of (id, namespace, kind, hits, ttl_seconds, last_recalled_at).
+    Read-only. `namespace` is base-schema (db.py, NOT NULL), so it is
+    selected unconditionally; the v6 guard below covers only the hit
+    counters."""
     cols = {row[1] for row in db.execute("PRAGMA table_info(memories)").fetchall()}
     if not set(HIT_COLUMNS) <= cols:
         return None
@@ -61,7 +64,7 @@ def digest_candidates(db, now: float):
     )
     params.append(now)
     sql = (
-        "SELECT id, kind, recall_hits, ttl_seconds, last_recalled_at "
+        "SELECT id, namespace, kind, recall_hits, ttl_seconds, last_recalled_at "
         "FROM memories WHERE " + " AND ".join(where)
     )
     return db.execute(sql, params).fetchall()
@@ -69,9 +72,10 @@ def digest_candidates(db, now: float):
 
 def apply_promotions(db, candidates, now: float) -> list:
     """Promote each candidate (tier -> episodic, ttl -> NULL) and return one
-    advisory log line per row. Caller commits."""
+    advisory log line per row. Caller commits. Log lines carry `ns=` (EGM
+    NIT-4, matching nightly_maintenance.py:176 archive-sweep style)."""
     lines = []
-    for mid, kind, hits, ttl, last in candidates:
+    for mid, ns, kind, hits, ttl, last in candidates:
         db.execute(
             "UPDATE memories SET tier='episodic', ttl_seconds=NULL, updated_at=? "
             "WHERE id=?",
@@ -79,11 +83,11 @@ def apply_promotions(db, candidates, now: float) -> list:
         )
         if ttl is None or last is None:
             lines.append(
-                f"promoted {mid} kind={kind} hits={hits} "
+                f"promoted {mid} ns={ns} kind={kind} hits={hits} "
                 "(ttl-window check skipped: ttl/last_recalled_at NULL)"
             )
         else:
-            lines.append(f"promoted {mid} kind={kind} hits={hits}")
+            lines.append(f"promoted {mid} ns={ns} kind={kind} hits={hits}")
     return lines
 
 

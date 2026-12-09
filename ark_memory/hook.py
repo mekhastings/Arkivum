@@ -424,16 +424,27 @@ def digest(text: str, namespace: Optional[str] = None) -> bool:
     Pure client feature: same _post_retain machinery as remember(), so the
     spool-on-failure path works for free. Tier 'working' is one of the two
     client-legal tiers (server honors it per D5); ttl_seconds defaults to
-    7 days (ARK_DIGEST_TTL overrides) so stale digests expire from recall.
-    Namespace follows the existing resolution convention (explicit arg >
-    .ark-project > ARK_PROJECT > "world"), like remember().
+    7 days (ARK_DIGEST_TTL overrides, clamped to >= 1) so stale digests
+    expire from recall. Namespace follows the existing resolution convention
+    (explicit arg > .ark-project > ARK_PROJECT > "world"), like remember().
+
+    Prints exactly one outcome line to stdout, differentiated per result
+    (EGM NIT-1): 'retained' on success; 'spooled (will retry on next
+    success)' ONLY when the payload actually hit the retry spool;
+    'rejected (server 422) -- dropped' on permanent refusal (nothing is
+    spooled, so no retry is claimed); 'empty -- nothing stored' when there
+    was no text to post.
     """
     if not text or not text.strip():
+        print("ark: digest empty -- nothing stored")
         return False
     try:
         ttl = int(os.getenv("ARK_DIGEST_TTL", "") or _DIGEST_TTL_DEFAULT)
     except ValueError:
         ttl = _DIGEST_TTL_DEFAULT
+    # EGM NIT-2: clamp non-positive TTLs -- 0/negative would create
+    # expired-at-birth rows (or 422 on negative, models.py ttl_seconds ge=0).
+    ttl = max(1, ttl)
     payload = {
         "content": text.strip(),
         "namespace": namespace or _resolve_namespace(),
@@ -445,10 +456,15 @@ def digest(text: str, namespace: Optional[str] = None) -> bool:
     result = _post_retain(payload, label="digest")
     if result == "ok":
         _spool_flush()
+        print("ark: digest retained")
         return True
-    if result == "fail":
-        _spool_append(payload)
-    # "rejected" (422 never_persist): permanent, never spool -- same as remember().
+    if result == "rejected":
+        # 422 never_persist: permanent, never spool -- same as remember(),
+        # but the message must not claim a pending retry (nothing was spooled).
+        print("ark: digest rejected (server 422) -- dropped")
+        return False
+    _spool_append(payload)
+    print("ark: digest spooled (will retry on next success)")
     return False
 
 
@@ -670,8 +686,10 @@ def main():
     args = p.parse_args()
 
     if args.digest is not None:
-        ok = digest(args.digest, namespace=args.namespace)
-        print("ark: digest retained" if ok else "ark: digest spooled (will retry on next success)")
+        # digest() prints its own differentiated outcome line (retained /
+        # spooled / rejected / empty -- EGM NIT-1); main() must not add a
+        # blanket message that would misreport rejected/empty results.
+        digest(args.digest, namespace=args.namespace)
         for reason in _degraded:
             print(f"ark: degraded ({reason})")
         return

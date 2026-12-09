@@ -13,6 +13,8 @@ tests/test_nightly_archive.py. Contract under test (rule DG4):
   * an expired ttl window (last hit too old) is not promoted;
   * a NULL ttl (or NULL last_recalled_at) with hits >= 1 is still promoted,
     with the skipped ttl-window check logged (adjudicated in the docstring);
+  * a tombstoned digest (deleted_at set) with hits is never promoted, and
+    promotion log lines carry the row's namespace as `ns=`;
   * double-run is a no-op the second time (promoted rows leave 'working');
   * pre-v6 DBs (no recall_hits/last_recalled_at columns) exit cleanly (rc 0);
   * a missing DB file exits 1 (mirrors nightly_maintenance).
@@ -132,6 +134,7 @@ def test_hit_digest_promoted(promo, tmp_path, monkeypatch, capsys):
     assert rc == 0
     assert "promoted=1" in out
     assert "dig-hot" in out and "kind=digest" in out and "hits=3" in out
+    assert "ns=world" in out  # EGM NIT-4: namespace on the advisory log line
 
     conn = sqlite3.connect(path)
     try:
@@ -209,6 +212,42 @@ def test_expired_ttl_window_not_promoted(promo, tmp_path, monkeypatch, capsys):
         conn.close()
 
 
+def test_tombstoned_digest_not_promoted(promo, tmp_path, monkeypatch, capsys):
+    """EGM NIT-3: deleted_at set (tombstone) -> never promoted, even with
+    hits inside the ttl window. `deleted_at` is base-schema (db.py:51), so
+    the migrated fixture DB has it; the guard in digest_candidates is
+    defensive for pre-v4 DBs."""
+    path = str(tmp_path / "promote_tomb.db")
+    _make_migrated_db(path)
+    conn = sqlite3.connect(path)
+    try:
+        now = int(time.time())
+        _insert(conn, "dig-tomb", hits=3,
+                last_recalled_at=now - 60, ttl_seconds=3600)
+        conn.execute(
+            "UPDATE memories SET deleted_at=? WHERE id='dig-tomb'",
+            (now - 30,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    rc = _run_main(promo, path, monkeypatch)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "promoted=0" in out
+    assert "dig-tomb" not in out  # not promoted, not logged
+
+    conn = sqlite3.connect(path)
+    try:
+        row = conn.execute(
+            "SELECT tier, ttl_seconds, deleted_at FROM memories WHERE id='dig-tomb'"
+        ).fetchone()
+        assert row == ("working", 3600, now - 30)  # untouched, tombstone intact
+    finally:
+        conn.close()
+
+
 def test_null_ttl_with_hits_promotes_and_logs_skip(promo, tmp_path, monkeypatch, capsys):
     path = str(tmp_path / "promote_nullttl.db")
     _make_migrated_db(path)
@@ -225,6 +264,7 @@ def test_null_ttl_with_hits_promotes_and_logs_skip(promo, tmp_path, monkeypatch,
     assert rc == 0
     assert "promoted=1" in out
     assert "dig-nottl" in out and "skipped" in out
+    assert "ns=world" in out  # EGM NIT-4: also on the skip-log line
 
     conn = sqlite3.connect(path)
     try:
