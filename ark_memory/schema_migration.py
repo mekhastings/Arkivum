@@ -118,9 +118,10 @@ def _migrate_v5(cur):
 def _migrate_v6(cur):
     """user_version 5 -> 6: WP-I retrieval hit counters.
 
-    Forward-only additive (DG1): recall_hits (bumped by /api/recall and
-    /api/boot REST responses only; MCP read surfaces -- direct recall and
-    boot -- are a known blind spot, wiring deferred) and last_recalled_at
+    Forward-only additive (DG1): recall_hits (bumped by recall-family REST
+    responses -- /api/recall and its /api/search alias -- and /api/boot
+    only; MCP read surfaces -- direct recall and boot -- are a known blind
+    spot, wiring deferred) and last_recalled_at
     (unix seconds of the most recent return). No data movement; no new
     table; pre-v6 callers skip hit logging when the columns are absent."""
     _guarded_add_column(cur, "memories", "recall_hits", "INTEGER DEFAULT 0")
