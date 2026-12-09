@@ -15,6 +15,8 @@ tests/test_nightly_archive.py. Contract under test (rule DG4):
     with the skipped ttl-window check logged (adjudicated in the docstring);
   * a tombstoned digest (deleted_at set) with hits is never promoted, and
     promotion log lines carry the row's namespace as `ns=`;
+  * a row tombstoned BETWEEN candidate selection and update is not promoted
+    (UPDATE-side guard, EGM R2-3 TOCTOU re-check);
   * double-run is a no-op the second time (promoted rows leave 'working');
   * pre-v6 DBs (no recall_hits/last_recalled_at columns) exit cleanly (rc 0);
   * a missing DB file exits 1 (mirrors nightly_maintenance).
@@ -244,6 +246,35 @@ def test_tombstoned_digest_not_promoted(promo, tmp_path, monkeypatch, capsys):
             "SELECT tier, ttl_seconds, deleted_at FROM memories WHERE id='dig-tomb'"
         ).fetchone()
         assert row == ("working", 3600, now - 30)  # untouched, tombstone intact
+    finally:
+        conn.close()
+
+
+def test_tombstoned_between_select_and_update_not_promoted(promo, tmp_path):
+    """EGM R2-3: TOCTOU re-check -- a row tombstoned AFTER candidate
+    selection must not be promoted by apply_promotions' UPDATE guard, and
+    must be excluded from the returned promotion log lines."""
+    path = str(tmp_path / "promote_toctou.db")
+    _make_migrated_db(path)
+    conn = sqlite3.connect(path)
+    try:
+        now = int(time.time())
+        _insert(conn, "dig-race", hits=3,
+                last_recalled_at=now - 60, ttl_seconds=3600)
+        # candidate selection sees the row (no tombstone yet)
+        candidates = promo.digest_candidates(conn, now)
+        assert candidates and candidates[0][0] == "dig-race"
+        # ... then the tombstone lands between SELECT and UPDATE
+        conn.execute(
+            "UPDATE memories SET deleted_at=? WHERE id='dig-race'", (now,))
+        conn.commit()
+        lines = promo.apply_promotions(conn, candidates, now)
+        conn.commit()
+        assert lines == []  # excluded from the promotion log
+        row = conn.execute(
+            "SELECT tier, ttl_seconds, deleted_at FROM memories WHERE id='dig-race'"
+        ).fetchone()
+        assert row == ("working", 3600, now)  # untouched, tombstone intact
     finally:
         conn.close()
 

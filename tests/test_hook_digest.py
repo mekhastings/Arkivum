@@ -55,7 +55,7 @@ def _capture(monkeypatch):
     return seen
 
 
-def test_digest_posts_correct_body(env, monkeypatch):
+def test_digest_posts_correct_body(env, monkeypatch, capsys):
     seen = _capture(monkeypatch)
     monkeypatch.setattr(
         "sys.argv", ["hook", "--digest", "  shipped WP-J1  ", "--namespace", "world"]
@@ -70,6 +70,10 @@ def test_digest_posts_correct_body(env, monkeypatch):
     assert body["namespace"] == "world"
     assert body["content"] == "shipped WP-J1"  # stripped
     assert not (env / "spool.jsonl").exists()
+    # EGM R2-2: the happy-path outcome message must be pinned too
+    out = capsys.readouterr().out
+    assert "digest retained" in out
+    assert "spooled" not in out
 
 
 def test_digest_ttl_env_override(env, monkeypatch):
