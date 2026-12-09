@@ -270,15 +270,29 @@ async def test_boot_increments_hit_counters(env_db):
 async def test_recall_on_pre_v6_db_skips_hit_logging(env_db, monkeypatch):
     """A DB whose migrations stop at v5 (no hit-counter columns): recall
     serves normally -- no exception, no response change, and the fixture
-    really stays column-free (the helper skipped, it did not create them)."""
+    really stays column-free (the helper skipped, it did not create them).
+    N9: a spy proves the endpoint DID invoke _log_recall_hits exactly once
+    for this recall -- the skip is the helper's early return, not a missing
+    call site -- and the spy delegates to the real helper."""
     await _seed_recall_rows(env_db, [
         ("old-a", "zebra deploy checklist for staging environments", 0),
     ], pre_v6=True)
     _patch_embedder(monkeypatch, _unit_vec(0))
+    calls = []
+    original = app_module._log_recall_hits
+
+    async def spy(db, results, mem_cols):
+        calls.append((len(results), "recall_hits" in mem_cols))
+        return await original(db, results, mem_cols)
+
+    monkeypatch.setattr(app_module, "_log_recall_hits", spy)
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
         r = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
     assert r.status_code == 200
     assert {row["id"] for row in r.json()["results"]} == {"old-a"}
+    # N9 spy: invoked exactly once for this recall, with results present and
+    # the pre-v6 mem_cols (no recall_hits) -> the helper early-returned.
+    assert calls == [(1, False)]
     conn = sqlite3.connect(env_db)
     try:
         cols = {row[1] for row in conn.execute("PRAGMA table_info(memories)")}

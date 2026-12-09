@@ -214,6 +214,12 @@ _BATCH_TIMEOUT = 15.0  # batches are slower than single retains; a timeout
 # PERMANENT batch-wide refusals -- the server will refuse again, so drop the
 # chunk instead of retrying forever. 401 stays RETRYABLE: a misconfigured key
 # can be fixed later, and exact-dedup makes re-sends idempotent.
+# NOTE (M5): the single-vs-batch path asymmetry is deliberate -- a single
+# retain 422 ('rejected') is terminal and never spooled; a batch-wide 422 is
+# NOT treated as terminal for the chunk because FastAPI validates the whole
+# RetainBatchRequest body before the endpoint runs, so ONE malformed item
+# rejects all of them. _spool_flush therefore isolates per-item via a
+# singles fallback (see below); a single 403 stays retryable pending a ruling.
 _BATCH_PERMANENT_CODES = frozenset({403, 422})
 
 
@@ -249,8 +255,9 @@ def _spool_flush() -> int:
     Returns delivered count. Client contract (admin_guide.md): drop 'rejected'
     (never_persist) items permanently; 'error' items were NOT persisted and
     are re-sent on the next flush; a batch transport failure keeps the whole
-    chunk, but a batch-wide permanent refusal (HTTP 403/422) drops it with a
-    warning. Stdlib-only."""
+    chunk, a batch-wide 403 drops it with a warning, and a batch-wide 422
+    (FastAPI whole-body validation -- one bad item poisons the request) falls
+    back to per-item singles so the good items still ship. Stdlib-only."""
     path = _spool_path()
     if not os.path.isfile(path):
         return 0
@@ -271,10 +278,36 @@ def _spool_flush() -> int:
         chunk = payloads[start:start + _BATCH_MAX]
         statuses = _post_retain_batch(chunk)
         if isinstance(statuses, dict) and statuses.get("__batch_rejected__"):
-            # permanent batch-wide refusal (403/422, finding 7): drop the
-            # chunk entirely; nothing else in it can succeed either.
+            code = statuses.get("code")
+            if code == 422:
+                # FastAPI validates the ENTIRE RetainBatchRequest body before
+                # the endpoint runs (models.py RetainBatchRequest items), so
+                # ONE malformed item (e.g. content > 10000 chars -- remember()
+                # has no client-side cap -- or a bad namespace charset) rejects
+                # the WHOLE batch with 422. Falling back to per-item singles
+                # isolates the bad item (its per-item 422 -> 'rejected' drop)
+                # and ships the good ones instead of destroying the chunk.
+                # M6: _post_retain's own per-item degradation is the only
+                # _mark_degraded activity here -- nothing extra is added.
+                print(
+                    "ark: batch rejected (HTTP 422) -- retrying items individually",
+                    file=sys.stderr,
+                )
+                for payload in chunk:
+                    result = _post_retain(payload)
+                    if result == "ok":
+                        delivered += 1
+                    elif result == "fail":
+                        retry.append(payload)
+                    # 'rejected' -> per-item 422 never_persist: permanent drop
+                continue
+            # Other permanent code (403): keep the finding-7 drop posture, but
+            # first mark degraded so operators get a visible signal.
+            _mark_degraded(
+                "spool_flush", RuntimeError(f"batch refused with HTTP {code}")
+            )
             print(
-                f"ark: batch rejected by server (HTTP {statuses.get('code')}) "
+                f"ark: batch rejected by server (HTTP {code}) "
                 f"-- dropping chunk of {len(chunk)} item(s)",
                 file=sys.stderr,
             )
@@ -283,7 +316,7 @@ def _spool_flush() -> int:
             # transport failure or retryable batch-wide HTTP error (401, 408,
             # 429, 5xx): keep the whole chunk -- a misconfigured key can be
             # fixed later and the items are idempotent via exact-dedup, so
-            # nothing is lost. (Permanent 403/422 are dropped above.)
+            # nothing is lost. (Permanent 403/422 are handled above.)
             retry.extend(chunk)
             continue
         for i, payload in enumerate(chunk):

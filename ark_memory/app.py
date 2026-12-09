@@ -263,13 +263,22 @@ def _recall_result(r, score, source: Optional[str] = None) -> dict:
 
 
 async def _log_recall_hits(db, results, mem_cols):
-    """DG1 hit counters: one batched UPDATE per response; fire-and-forget.
-    Pre-v6 DBs (no column) skip silently; never fails the request."""
+    """DG1 hit counters: one batched UPDATE per response; best-effort inline
+    UPDATE -- exceptions swallowed (hit counters must never fail a read).
+    Pre-v6 DBs (no column) skip silently; never fails the request.
+
+    Invariant (N4): recall/boot are write-quiescent on the request connection
+    by the time this helper runs, so its explicit commit cannot prematurely
+    persist someone else's pending writes. Future mutate-then-read endpoints
+    must NOT reuse this helper as-is."""
     if not results or "recall_hits" not in mem_cols:
         return
     try:
         ids = [r["id"] for r in results]
         ph = ",".join("?" for _ in ids)
+        # N3 (accepted): deliberately no deleted_at/superseded_by guard -- a
+        # row tombstoned between the SELECT and this UPDATE may still get
+        # bumped. Impact is analytics-only (hit counters), accepted.
         await db.execute(
             f"UPDATE memories SET recall_hits = recall_hits + 1,"
             f" last_recalled_at = ? WHERE id IN ({ph})",
@@ -278,8 +287,9 @@ async def _log_recall_hits(db, results, mem_cols):
         # get_db closes the connection per request: without an explicit
         # commit the counter bump would roll back with it.
         await db.commit()
-    except Exception:
-        pass  # hit logging must never break recall
+    except Exception as exc:
+        # N2: swallow stays, but leave a trace (module logging convention).
+        logging.warning("recall-hit logging skipped (best-effort): %s", exc)
 
 
 async def _vec_ext_load(db) -> bool:
@@ -997,8 +1007,11 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
     Unexpected DB errors propagate to the caller."""
     # Phase 1 step 3: never_persist marker. Client declares the memory is
     # ephemeral and must never hit durable storage. Server honors it with an
-    # explicit 422 (NOT retryable-5xx: the hook spool retries 4xx forever,
-    # so this is terminal for the row by design -- client must drop it).
+    # explicit 422. Shipped client contract (hook.py): a SINGLE retain's 422
+    # is permanent -- never spooled, never retried ('rejected'); a BATCH-wide
+    # 422 (FastAPI whole-body validation, not this per-item refusal) makes the
+    # hook fall back to per-item singles, so per-item 422 -> drop is terminal
+    # for the row by design on every path.
     # NOTE: client-side surfaces (~/.ark/spool.jsonl, harness session logs)
     # are outside server control and documented as such in the admin guide.
     if isinstance(req.metadata, dict) and req.metadata.get("never_persist") is True:
