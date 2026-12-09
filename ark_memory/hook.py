@@ -415,6 +415,43 @@ def remember(
     return False
 
 
+_DIGEST_TTL_DEFAULT = 604800  # 7 days; ARK_DIGEST_TTL env overrides
+
+
+def digest(text: str, namespace: Optional[str] = None) -> bool:
+    """WP-J1: retain a task-completion summary as kind=digest, tier=working.
+
+    Pure client feature: same _post_retain machinery as remember(), so the
+    spool-on-failure path works for free. Tier 'working' is one of the two
+    client-legal tiers (server honors it per D5); ttl_seconds defaults to
+    7 days (ARK_DIGEST_TTL overrides) so stale digests expire from recall.
+    Namespace follows the existing resolution convention (explicit arg >
+    .ark-project > ARK_PROJECT > "world"), like remember().
+    """
+    if not text or not text.strip():
+        return False
+    try:
+        ttl = int(os.getenv("ARK_DIGEST_TTL", "") or _DIGEST_TTL_DEFAULT)
+    except ValueError:
+        ttl = _DIGEST_TTL_DEFAULT
+    payload = {
+        "content": text.strip(),
+        "namespace": namespace or _resolve_namespace(),
+        "kind": "digest",
+        "importance": 0.5,
+        "tier": "working",
+        "ttl_seconds": ttl,
+    }
+    result = _post_retain(payload, label="digest")
+    if result == "ok":
+        _spool_flush()
+        return True
+    if result == "fail":
+        _spool_append(payload)
+    # "rejected" (422 never_persist): permanent, never spool -- same as remember().
+    return False
+
+
 def _clean_content(s: str) -> str:
     """Strip file paths, SHA256, SETUP noise for clean inject."""
     import re as _re
@@ -628,7 +665,16 @@ def main():
     p.add_argument("--stdin", action="store_true", help="read prompt from stdin")
     p.add_argument("--remember", default=None, metavar="CONTENT",
                    help="retain content via REST; spools to ~/.ark/spool.jsonl on failure")
+    p.add_argument("--digest", default=None, metavar="TEXT",
+                   help="WP-J1: retain task-completion summary (kind=digest, tier=working, TTL=ARK_DIGEST_TTL)")
     args = p.parse_args()
+
+    if args.digest is not None:
+        ok = digest(args.digest, namespace=args.namespace)
+        print("ark: digest retained" if ok else "ark: digest spooled (will retry on next success)")
+        for reason in _degraded:
+            print(f"ark: degraded ({reason})")
+        return
 
     if args.remember is not None:
         ok = remember(args.remember, namespace=args.namespace)
