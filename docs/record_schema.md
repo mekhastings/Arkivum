@@ -74,7 +74,11 @@ row with `recall_hits >= 1` whose `last_recalled_at` falls inside its own ttl
 window (`last_recalled_at + ttl_seconds >= now`) moves from `working` to
 `episodic` with `ttl_seconds` cleared; promoted rows leave the `working` tier,
 so the run is idempotent. Zero-hit digests are untouched and expire via the
-TTL purge in `nightly_maintenance.py`.
+TTL purge in `nightly_maintenance.py`. A NULL `ttl_seconds` / NULL
+`last_recalled_at` still promotes with a skip-log (the script docstring is the
+authority); tombstoned (`deleted_at` set) or superseded (`superseded_by` set)
+digests are never promoted (guarded when those columns exist). Promotion log
+lines carry the row's namespace as `ns=`.
 
 ### Tier values & D5 policy
 

@@ -110,13 +110,20 @@ Example: user says "I prefer dark mode and we changed plan to use Tailscale" -> 
 
 ## What to write (criteria)
 
-| kind | tier | write when |
-|---|---|---|
-| `core` | `world` | identity, topology, standing decisions |
-| `learned` | `coding` | decisions + rationale |
-| `procedural` | `world`/`coding` | repeatable procedures |
-| `episodic` | any | events, with TTL |
-| `digest` | `working` | task-completion summaries (auto-expire) |
+The `tier` column is the tier value to SEND at retain. Per the server D5
+policy (`app.py` retain, `models.py` Tier enum): clients may only set
+`working`/`episodic`; `core`/`procedural` are server-gated via `kind` and
+`learned` is promotion-only -- omit the tier and let the server decide
+(sending those tier names is ignored; sending a namespace like `world` as a
+tier is a validation error and the write is dropped).
+
+| kind | tier to send | default namespace | write when |
+|---|---|---|---|
+| `core` | omit (server gates via `kind`) | `world` | identity, topology, standing decisions |
+| `learned` | omit (promotion-only) | `coding` | decisions + rationale |
+| `procedural` | omit (server gates via `kind`) | `world`/`coding` | repeatable procedures |
+| `episodic` | `episodic` | any | events, with TTL |
+| `digest` | `working` | resolved (default `world`) | task-completion summaries (auto-expire) |
 
 NEVER write: secrets, git-readable facts, transient state.
 
