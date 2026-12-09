@@ -20,7 +20,10 @@ the skipped ttl-window check is logged.
 Zero-hit digests are untouched: expiry is the TTL purge's job
 (nightly_maintenance.py) -- this script never deletes anything. Non-digest
 rows are never touched. Tombstoned/superseded digests are skipped when those
-columns exist (defensive guard, same style as nightly_maintenance).
+columns exist (defensive guard, same style as nightly_maintenance) -- the
+guards are enforced in BOTH the candidate SELECT and the promotion UPDATE's
+WHERE (TOCTOU re-check: a row tombstoned between selection and update is
+left untouched and excluded from the promotion log).
 
 Never raises to cron: pre-v6 DBs (missing recall_hits/last_recalled_at
 columns) log and exit 0; any unexpected error is caught, logged, and exits 0.
@@ -73,14 +76,28 @@ def digest_candidates(db, now: float):
 def apply_promotions(db, candidates, now: float) -> list:
     """Promote each candidate (tier -> episodic, ttl -> NULL) and return one
     advisory log line per row. Caller commits. Log lines carry `ns=` (EGM
-    NIT-4, matching nightly_maintenance.py:176 archive-sweep style)."""
+    NIT-4, matching nightly_maintenance.py:176 archive-sweep style).
+
+    The UPDATE re-checks the tombstone/superseded guards in its WHERE, using
+    the same column-presence probing as digest_candidates' SELECT (EGM
+    R2-3): a row tombstoned or superseded between candidate selection and
+    update is left untouched and excluded from the returned log lines."""
+    cols = {row[1] for row in db.execute("PRAGMA table_info(memories)").fetchall()}
+    guards = []
+    if "deleted_at" in cols:
+        guards.append("deleted_at IS NULL")
+    if "superseded_by" in cols:
+        guards.append("superseded_by IS NULL")
+    guard_sql = (" AND " + " AND ".join(guards)) if guards else ""
     lines = []
     for mid, ns, kind, hits, ttl, last in candidates:
-        db.execute(
+        cur = db.execute(
             "UPDATE memories SET tier='episodic', ttl_seconds=NULL, updated_at=? "
-            "WHERE id=?",
+            "WHERE id=?" + guard_sql,
             (int(now), mid),
         )
+        if cur.rowcount == 0:
+            continue  # tombstoned/superseded since selection (or row gone): skip
         if ttl is None or last is None:
             lines.append(
                 f"promoted {mid} ns={ns} kind={kind} hits={hits} "

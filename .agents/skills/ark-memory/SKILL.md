@@ -110,18 +110,22 @@ Example: user says "I prefer dark mode and we changed plan to use Tailscale" -> 
 
 ## What to write (criteria)
 
-The `tier` column is the tier value to SEND at retain. Per the server D5
-policy (`app.py` retain, `models.py` Tier enum): clients may only set
-`working`/`episodic`; `core`/`procedural` are server-gated via `kind` and
-`learned` is promotion-only -- omit the tier and let the server decide
-(sending those tier names is ignored; sending a namespace like `world` as a
-tier is a validation error and the write is dropped).
+The `tier` column is the tier name to SEND at retain. Always SEND the tier
+name from the table below: the server ignores client-set `core`/`procedural`/
+`learned` (D5, `app.py` retain) and gates the stored tier via `kind`
+(`tiering.py`), so sending the gated name is correct on REST, MCP-proxy,
+MCP-direct, and hook paths alike (a `kind`-gated `learned` stores as
+`episodic` -- promotion-only, by design). Omission is NOT an option: the MCP
+tool and hook default to `episodic`, which the server honors -- omitting
+would silently misfile core/procedural writes as episodic. Sending a
+namespace like `world` as a tier is a validation error and the write is
+dropped.
 
 | kind | tier to send | default namespace | write when |
 |---|---|---|---|
-| `core` | omit (server gates via `kind`) | `world` | identity, topology, standing decisions |
-| `learned` | omit (promotion-only) | `coding` | decisions + rationale |
-| `procedural` | omit (server gates via `kind`) | `world`/`coding` | repeatable procedures |
+| `core` | `core` | `world` | identity, topology, standing decisions |
+| `learned` | `learned` | `coding` | decisions + rationale |
+| `procedural` | `procedural` | `world`/`coding` | repeatable procedures |
 | `episodic` | `episodic` | any | events, with TTL |
 | `digest` | `working` | resolved (default `world`) | task-completion summaries (auto-expire) |
 
