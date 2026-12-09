@@ -68,6 +68,14 @@ recall-family and boot responses only (`/api/search` delegates to
 `recall()`, so it counts too): MCP direct-mode recall and MCP boot are
 not counted (deferred wiring, tracked in the recall-intelligence plan).
 
+**Nightly promotion (WP-J2, DG4):** `scripts/nightly_promotion.py` consumes
+`recall_hits` / `last_recalled_at` to promote proven digests: a `kind='digest'`
+row with `recall_hits >= 1` whose `last_recalled_at` falls inside its own ttl
+window (`last_recalled_at + ttl_seconds >= now`) moves from `working` to
+`episodic` with `ttl_seconds` cleared; promoted rows leave the `working` tier,
+so the run is idempotent. Zero-hit digests are untouched and expire via the
+TTL purge in `nightly_maintenance.py`.
+
 ### Tier values & D5 policy
 
 Enum (`models.py:7-12`): `working`, `episodic`, `learned`, `core`, `procedural`.
