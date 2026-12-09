@@ -115,11 +115,28 @@ def _migrate_v5(cur):
         raise RuntimeError("Migration verification failed -- merge_suggestions.kind missing")
 
 
+def _migrate_v6(cur):
+    """user_version 5 -> 6: WP-I retrieval hit counters.
+
+    Forward-only additive (DG1): recall_hits (how many times recall/boot
+    returned the memory) and last_recalled_at (unix seconds of the most
+    recent return). No data movement; no new table; pre-v6 callers skip
+    hit logging when the columns are absent."""
+    _guarded_add_column(cur, "memories", "recall_hits", "INTEGER DEFAULT 0")
+    _guarded_add_column(cur, "memories", "last_recalled_at", "INTEGER")
+    # Verify before bumping version.
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(memories)").fetchall()]
+    for col in ("recall_hits", "last_recalled_at"):
+        if col not in col_check:
+            raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
+
+
 _MIGRATIONS = {
     2: _migrate_v2,
     3: _migrate_v3,
     4: _migrate_v4,
     5: _migrate_v5,
+    6: _migrate_v6,
 }
 
 

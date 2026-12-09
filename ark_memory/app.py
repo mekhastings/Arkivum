@@ -262,6 +262,26 @@ def _recall_result(r, score, source: Optional[str] = None) -> dict:
     return out
 
 
+async def _log_recall_hits(db, results, mem_cols):
+    """DG1 hit counters: one batched UPDATE per response; fire-and-forget.
+    Pre-v6 DBs (no column) skip silently; never fails the request."""
+    if not results or "recall_hits" not in mem_cols:
+        return
+    try:
+        ids = [r["id"] for r in results]
+        ph = ",".join("?" for _ in ids)
+        await db.execute(
+            f"UPDATE memories SET recall_hits = recall_hits + 1,"
+            f" last_recalled_at = ? WHERE id IN ({ph})",
+            [now_ts(), *ids],
+        )
+        # get_db closes the connection per request: without an explicit
+        # commit the counter bump would roll back with it.
+        await db.commit()
+    except Exception:
+        pass  # hit logging must never break recall
+
+
 async def _vec_ext_load(db) -> bool:
     """Load the sqlite-vec extension on this connection. Every aiosqlite
     connection that touches the vec0 table needs its own load_extension call
@@ -1179,11 +1199,13 @@ async def recall(
     results = [_recall_result(r, r["rank"], source="fts") for r in rows]
     if not hybrid_ready:
         # Pre-migration DB (tests, raw SCHEMA): exact legacy BM25 shape.
+        await _log_recall_hits(db, results, mem_cols)
         return {"results": results, "low_confidence": False}
     # Phase 1 hybrid: needs at least one embedded row; otherwise BM25-only
     # until the backfill worker catches up (not a degraded condition).
     cur = await db.execute("SELECT 1 FROM memories WHERE vec IS NOT NULL LIMIT 1")
     if not await cur.fetchone():
+        await _log_recall_hits(db, results, mem_cols)
         return {"results": results, "low_confidence": False}
     vecs = await embed_texts([q])
     if vecs is None:
@@ -1191,6 +1213,7 @@ async def recall(
         # Both flags coexist on purpose: degraded=true says the vector leg is
         # unreachable; low_confidence=false because the BM25 rows here remain
         # authoritative (Finding 2).
+        await _log_recall_hits(db, results, mem_cols)
         return {"results": results, "low_confidence": False, "degraded": True}
     qvec = _normalize(vecs[0])
     # Candidate narrowing: sqlite-vec top-200, then exact rerank from SQLite BLOBs.
@@ -1279,6 +1302,7 @@ async def recall(
     # from the ANN leg alone (no BM25 membership). Covers the FTS-matched-zero
     # case and the limit-truncation hole (only returned rows are judged).
     low_confidence = bool(results) and all(r.get("source") == "vector" for r in results)
+    await _log_recall_hits(db, results, mem_cols)
     return {"results": results, "low_confidence": low_confidence}
 
 
@@ -1327,6 +1351,7 @@ async def boot(
         return imp * _DECAY_RATE ** (age_days / 30.0)
 
     rows = sorted(rows, key=_score, reverse=True)[:limit]
+    await _log_recall_hits(db, rows, cols)
     return {"results": [_recall_result(r, _score(r)) for r in rows]}
 
 

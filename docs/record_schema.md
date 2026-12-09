@@ -38,6 +38,8 @@ them via migration v4 (`ark_memory/schema_migration.py:87-88`).
 | `hash_sha256` | TEXT | nullable + index `idx_memories_hash` | v3 (`schema_migration.py:39,42`) | Exact-dedup hash of scrirmed content: NFC + casefold + whitespace normalization (`app.py:998-1011`) |
 | `superseded_by` | TEXT | nullable + index `idx_memories_superseded` | v3 (`schema_migration.py:40,43`) | Set on merge; points at the canonical memory that replaces this one (`app.py:1349`, `models.py:46-48`) |
 | `vec` | BLOB | nullable | v3 (`schema_migration.py:41`) | Embedding BLOB; consolidated from the legacy `memory_vec` table in the same migration (`schema_migration.py:60-72`) |
+| `recall_hits` | INTEGER | DEFAULT 0 | v6 (`schema_migration.py:_migrate_v6`) | Retrieval hit counter: +1 per /api/recall or /api/boot response that returns the row; internal bookkeeping only, never emitted in any response shape |
+| `last_recalled_at` | INTEGER | nullable | v6 (`schema_migration.py:_migrate_v6`) | Unix seconds of the most recent recall/boot return; NULL until the row is returned once |
 
 Supporting objects: `memories_fts` is `fts5(content, namespace, tier)` with
 `tokenize='porter unicode61'` (`db.py:54`) kept in sync by three triggers
@@ -47,6 +49,12 @@ Index `idx_mem_ns_tier ON memories(namespace,tier,created_at)` (`db.py:67`).
 Connection pragmas (HDD-tuned): WAL, `synchronous=NORMAL`, temp_store=MEMORY,
 cache_size -8192, foreign_keys=ON, journal_size_limit 32 MiB, busy_timeout 5000
 (`db.py:9-17`); fresh DBs also get `auto_vacuum=FULL` before WAL (`db.py:20-33`).
+
+**v6 additive note (WP-I hit counters):** `recall_hits` / `last_recalled_at`
+were added forward-only by migration v6 (`_migrate_v6`); `/api/recall` and
+`/api/boot` bump them for returned ids only via one batched fire-and-forget
+UPDATE (`app.py:_log_recall_hits`), which pre-v6 DBs skip silently. No
+response shape emits the columns.
 
 ### Tier values & D5 policy
 
