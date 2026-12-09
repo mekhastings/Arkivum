@@ -108,6 +108,30 @@ The LLM should auto-call `ark-memory-local:remember` when it detects these, usin
 
 Example: user says "I prefer dark mode and we changed plan to use Tailscale" -> auto-call `remember` twice (`world` `preference` + `planning` `decision`) without `remember this`.
 
+## What to write (criteria)
+
+| kind | tier | write when |
+|---|---|---|
+| `core` | `world` | identity, topology, standing decisions |
+| `learned` | `coding` | decisions + rationale |
+| `procedural` | `world`/`coding` | repeatable procedures |
+| `episodic` | any | events, with TTL |
+| `digest` | `working` | task-completion summaries (auto-expire) |
+
+NEVER write: secrets, git-readable facts, transient state.
+
+## Digest at task completion
+
+When a task finishes, distill it (2-4 sentences) and store as a `digest`:
+
+```bash
+python -m ark_memory.hook --digest "<2-4 sentence distillation>"
+```
+
+Kind `digest`, tier `working`, TTL 7 days (`ARK_DIGEST_TTL` overrides); spools offline like `--remember`.
+
+When asserting infrastructure facts in output or docs, cite the memory id recalled.
+
 ## Tools
 
 - REST: `http://127.0.0.1:8765/api/recall`, `/api/retain`, `/api/graph/ego?center=...&hops=2&limit=80`, `/healthz`, `/mcp`
