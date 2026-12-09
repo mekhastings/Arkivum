@@ -148,6 +148,35 @@ def test_flush_422_falls_back_to_per_item_singles(spool, monkeypatch, capsys):
     assert "1 item(s) permanently rejected -- dropped" in err
 
 
+def test_flush_422_fallback_transport_failure_marks_spool_flush(spool, monkeypatch):
+    """Degraded-label fix: a transport failure inside the 422 singles
+    fallback marks "spool_flush" (the batch-path label), not "remember",
+    so operators grepping spool_flush find flush-context failures."""
+    good, bad = _payload(0), _payload(1)
+    _seed(spool, [good, bad])
+    calls = []
+    degraded = []
+    monkeypatch.setattr(hook, "_degraded", degraded)
+
+    def fake(req, timeout=None):
+        calls.append(req.full_url)
+        if req.full_url.endswith("/api/retain_batch"):
+            # batch-wide 422 -> singles fallback
+            raise _http_error(req.full_url, 422, "Unprocessable Entity")
+        # transport failure mid-fallback (raw OSError, not HTTPError)
+        raise OSError("singles unreachable")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert hook._spool_flush() == 0  # nothing delivered
+    assert len(calls) == 3  # 1 batch + 2 singles attempted
+    # the degraded marks carry the flush-context label, not "remember"
+    assert any("spool_flush" in d for d in degraded)
+    assert not any(d.startswith("remember:") for d in degraded)
+    # transport failure is retryable: both items stay in the spool
+    remaining = [json.loads(ln) for ln in spool.read_text(encoding="utf-8").splitlines()]
+    assert len(remaining) == 2
+
+
 @pytest.mark.parametrize("code,msg", [
     (401, "Unauthorized"),
     (408, "Request Timeout"),

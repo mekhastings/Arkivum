@@ -209,8 +209,15 @@ a per-process temp name (`<spool>.<pid>.tmp` with an atomic `os.replace`),
 so concurrent writers never corrupt each other's temp file, and the flush
 re-reads the spool just before rewriting it, keeping any line that landed
 during its network I/O (merge-on-rewrite: retries first, then late-appends).
+Merge-on-rewrite closes the seconds-long network window, but a
+microsecond-scale lockless window remains between the re-read and
+`os.replace`; a fully lockless design was chosen deliberately --
+platform-split locking would violate the single-file replicable constraint.
 A line may therefore be re-sent once more; that is safe because the server
-exact-dedups retains, making duplicate re-sends idempotent.
+exact-dedups retains, making duplicate re-sends idempotent. Note the spool
+cap is soft in one direction: with merge-on-rewrite a flush can transiently
+write up to ~2x the cap (retries + late appends); the bound self-heals on
+the next `_spool_append`.
 
 ## Ranking decay & contradiction detection (Phase 4)
 

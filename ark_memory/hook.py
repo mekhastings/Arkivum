@@ -183,10 +183,13 @@ def _spool_append(payload: dict) -> None:
     os.replace(tmp, path)
 
 
-def _post_retain(payload: dict) -> str:
+def _post_retain(payload: dict, label: str = "remember") -> str:
     """POST one retain payload. Returns 'ok' (2xx: 201 new / 200 dup),
     'rejected' (422 never_persist -- permanent, must NEVER be retried), or
-    'fail' (transport error / 5xx -- retryable, spool it). Never raises."""
+    'fail' (transport error / 5xx -- retryable, spool it). Never raises.
+    `label` names the degraded-mark source for the 'fail' paths (default
+    "remember"; the 422 singles fallback passes "spool_flush" so operators
+    grepping the flush context find transport failures)."""
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         f"{_base_url()}/api/retain",
@@ -203,10 +206,10 @@ def _post_retain(payload: dict) -> str:
             # never_persist: server refused permanently; retrying poisons
             # the spool forever (see app.py /api/retain 422 contract).
             return "rejected"
-        _mark_degraded("remember", exc)
+        _mark_degraded(label, exc)
         return "fail"
     except Exception as exc:
-        _mark_degraded("remember", exc)
+        _mark_degraded(label, exc)
         return "fail"
 
 
@@ -301,7 +304,7 @@ def _spool_flush() -> int:
                 )
                 dropped = 0
                 for payload in chunk:
-                    result = _post_retain(payload)
+                    result = _post_retain(payload, label="spool_flush")
                     if result == "ok":
                         delivered += 1
                     elif result == "fail":
