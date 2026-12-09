@@ -10,5 +10,12 @@
         "importance": 2.0
     },
     "decay_rate": 0.95,
+    "recall_tier_multipliers": {
+        "core": 1.5,
+        "procedural": 1.5,
+        "learned": 1.25,
+        "episodic": 1.0,
+        "working": 0.8
+    },
     "audit_log_path": "migration_audit.log"
 }

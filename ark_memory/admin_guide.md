@@ -27,13 +27,30 @@ so clients never have to guess. Ignored client tiers are logged at INFO
 ## Configuration: what is live vs. dead
 
 `ark_memory/heuristics_config.json` was almost entirely dead; Phase 4 wired
-one key. Current state:
+`decay_rate` and Phase 6 (WP-G) wired `recall_tier_multipliers`. Current
+state:
 
 - **Live:** `decay_rate` -- the recency component of `/api/boot` ranking
-  (`effective_importance = importance * decay_rate^(age_days/30)`, read at
-  server start) and the nightly archival sweep signal
-  (`scripts/nightly_maintenance.py`). Editing it takes effect after a
-  service restart. Any missing/out-of-range value falls back to 0.95.
+  (`effective_importance = importance * decay_rate^(age_days/30)`), the
+  decay factor of the `/api/recall` fusion score, and the nightly archival
+  sweep signal (`scripts/nightly_maintenance.py`). Any missing/out-of-range
+  value falls back to 0.95 (`_load_decay_rate`, `app.py:100-112`).
+- **Live:** `recall_tier_multipliers` (added Phase 6 / WP-G) -- per-tier
+  multipliers applied to the `/api/recall` fusion score (unknown tier falls
+  back to 1.0; `_load_tier_multipliers` / `_TIER_MULTIPLIERS`,
+  `app.py:115-141`, applied at `app.py:1263`). Shipped values: core 1.5,
+  procedural 1.5, learned 1.25, episodic 1.0, working 0.8. Same
+  guarded-load pattern as `decay_rate`: missing/malformed or non-positive
+  values fall back to the shipped defaults.
+- **Restart required for both keys above:** `decay_rate` and
+  `recall_tier_multipliers` are frozen into module globals (`_DECAY_RATE`,
+  `_TIER_MULTIPLIERS`) at server start -- editing the JSON takes effect
+  only after a service restart.
+- Operator-visible default change (Phase 6 / WP-G): `/api/recall` `min_sim`
+  now defaults to 0.3 (was 0.0) -- rows matched by the ANN (vector
+  similarity) leg only are excluded below 0.3 cosine similarity. Opt out
+  per request with `?min_sim=0`. This is a request parameter, not a config
+  key.
 - Live thresholds still live in code: `tiering.py`
   (`identify_content_type`: importance > 0.8 AND frequency >= 3 -> learned)
   and `migration.py` (`PROMOTION_THRESHOLD = 3`).

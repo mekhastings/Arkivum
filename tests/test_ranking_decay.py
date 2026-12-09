@@ -5,15 +5,23 @@ Contract under test:
     any missing/unreadable/out-of-range value falls back to 0.95;
   * GET /api/boot scores each row with
         eff = importance(default 0.5) * _DECAY_RATE ** (age_days / 30)
-    and reads _DECAY_RATE from the module global per request (live wiring,
-    not baked in at import time);
+    where _DECAY_RATE is loaded from heuristics_config.json ONCE at import
+    time, but the request handler re-reads the module global on every
+    request: overriding app_module._DECAY_RATE changes scores live
+    (test_boot_wiring_is_live), while editing the config file alone only
+    takes effect on the next import;
   * the decayed-importance ranking reorders vs the OLD exp(-age/30) curve:
     an old important memory now beats a fresh unimportant one (0.9025 > 0.5),
-    which documents the intended Phase 4 behavior change.
+    which documents the intended Phase 4 behavior change;
+  * WP-G: the hybrid recall fusion applies the SAME decay curve plus tier
+    multipliers (recall_tier_multipliers) and a min_sim=0.3 ANN floor, so
+    stale duplicates sink, durable tiers outrank episodic at equal relevance,
+    and low-sim ANN filler / nonsense queries no longer return junk.
 """
 import json
 import sqlite3
 import time
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient, ASGITransport
@@ -185,3 +193,219 @@ async def test_boot_ranking_decay_favours_old_important(env_db):
     scores = {x["id"]: x["score"] for x in r.json()["results"]}
     assert abs(scores["old-important"] - 0.9025) < 0.01  # 0.95^2
     assert abs(scores["fresh-weak"] - 0.5) < 0.01
+
+
+# --- 6. WP-G: hybrid recall fusion (decay + tier + min_sim floor) ------------
+#
+# Fixture style follows tests/test_recall_source.py (file DB via ARK_DB,
+# production build+migrate BEFORE inserts -- migrations never run under
+# ASGITransport -- MockTransport embedder, explicit vec0 sync because the
+# vec0 table is NOT trigger-maintained).
+
+
+def _unit_vec(dim_index: int) -> list:
+    v = [0.0] * app_module._EMBED_DIM
+    v[dim_index] = 1.0
+    return v
+
+
+def _vec_with_cos(cos: float) -> list:
+    """Unit vector whose cosine with the mocked query (_unit_vec(0)) is
+    ``cos``: [cos, sqrt(1-cos^2), 0, ...]. Note the vec blob is float32
+    (app.py _vec_to_blob), so cos 0.3 rounds to 0.30000001... and lands
+    safely AT/above the 0.3 default floor; 0.29 stays below it."""
+    v = [0.0] * app_module._EMBED_DIM
+    v[0] = cos
+    v[1] = (1.0 - cos * cos) ** 0.5
+    return v
+
+
+def _patch_embedder(monkeypatch, query_vec):
+    """test_recall_source.py:_patch_embed pattern: MockTransport-backed client
+    + breaker reset, so no test can reach the real embedder network."""
+    import httpx
+
+    def handler(request):
+        return httpx.Response(
+            200, json={"data": [{"index": 0, "embedding": query_vec}]}
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(app_module, "_embed_client", client)
+    monkeypatch.setattr(app_module, "_embed_state", {"failures": 0, "open_until": 0.0})
+
+
+async def _seed_recall_rows(db_path: str, rows) -> None:
+    """rows: (id, content, tier, age_days, importance, vec), where vec is a
+    dim index (int) for a unit vector, an explicit vector (list), or None
+    for an FTS-only row. Builds the migrated DB, inserts the rows, then
+    ensures + syncs vec0 explicitly -- without the sync _ann_search returns
+    [] and every fusion test below would pass vacuously."""
+    pytest.importorskip("sqlite_vec")
+    import aiosqlite
+
+    from ark_memory.app import _ensure_vec_table, _sync_vec_table, _vec_to_blob
+    from ark_memory.db import now_ts
+
+    await _make_migrated_db(db_path)
+    db = await aiosqlite.connect(db_path)
+    try:
+        db.row_factory = aiosqlite.Row
+        ts = int(now_ts())
+        for mid, content, tier, age_days, importance, vec_dim in rows:
+            created = ts - int(age_days * 86400)
+            if vec_dim is None:
+                vec = None
+            elif isinstance(vec_dim, int):
+                vec = _unit_vec(vec_dim)
+            else:
+                vec = list(vec_dim)
+            await db.execute(
+                "INSERT INTO memories(id, tier, namespace, agent, kind, content,"
+                " metadata_json, importance, frequency, created_at, updated_at,"
+                " ttl_seconds, vec) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (mid, tier, "world", "test", "note", content, None,
+                 importance, 0, created, created, None,
+                 _vec_to_blob(vec) if vec is not None else None),
+            )
+        await db.commit()
+        assert await _ensure_vec_table(db)
+        await _sync_vec_table(db)
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_recall_fusion_fresh_outranks_stale(env_db, monkeypatch):
+    """WP-G: two rows identical in every ranking input (content, importance,
+    tier, vec) but 60 days apart in age: the fusion decay factor
+    _DECAY_RATE ** (age_days/30) -- the SAME curve as boot's _score -- must
+    put the fresh copy first and scale the stale score by 0.95**2."""
+    content = "zebra deploy checklist for staging environments"
+    await _seed_recall_rows(env_db, [
+        ("stale-60d", content, "episodic", 60.0, 0.8, 0),
+        ("fresh-0d", content, "episodic", 0.0, 0.8, 0),
+    ])
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
+    assert r.status_code == 200
+    rows = {row["id"]: row for row in r.json()["results"]}
+    ids = [row["id"] for row in r.json()["results"]]
+    assert ids == ["fresh-0d", "stale-60d"]
+    # Identical base score -> the stale score is exactly 0.95**2 of the fresh
+    # one (seconds of insert-to-request drift stay far under the slack).
+    assert rows["stale-60d"]["score"] == pytest.approx(
+        rows["fresh-0d"]["score"] * FALLBACK_RATE ** 2, abs=0.01
+    )
+
+
+@pytest.mark.asyncio
+async def test_recall_fusion_core_outranks_episodic(env_db, monkeypatch):
+    """WP-G: at equal relevance the tier multiplier decides -- core (1.5)
+    must outrank episodic (1.0) by exactly that ratio, per the shipped
+    recall_tier_multipliers in heuristics_config.json."""
+    content = "wal synchronous setting production"
+    await _seed_recall_rows(env_db, [
+        ("core-row", content, "core", 0.0, 0.8, 0),
+        ("episodic-row", content, "episodic", 0.0, 0.8, 0),
+    ])
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "wal synchronous setting"})
+    assert r.status_code == 200
+    rows = {row["id"]: row for row in r.json()["results"]}
+    assert rows["core-row"]["score"] == pytest.approx(
+        rows["episodic-row"]["score"] * 1.5, abs=0.01
+    )
+
+
+@pytest.mark.asyncio
+async def test_recall_fusion_pins_all_five_tier_multipliers(env_db, monkeypatch):
+    """DG2 contract, fully pinned: the core-vs-episodic ratio above is not
+    enough -- ALL five recall_tier_multipliers must be pinned against the
+    shipped config (read at test time), against exact literals, and against
+    the import-time global the fusion actually reads. Rows identical in
+    every input but tier, so each score must equal the episodic baseline
+    times its config multiplier."""
+    config = json.loads(
+        Path(app_module.__file__).with_name("heuristics_config.json")
+        .read_text(encoding="utf-8")
+    )
+    mult = config["recall_tier_multipliers"]
+    # DG2 literals -- a config edit fails here even if the loader follows it.
+    assert mult == {"core": 1.5, "procedural": 1.5, "learned": 1.25,
+                    "episodic": 1.0, "working": 0.8}
+    assert app_module._TIER_MULTIPLIERS == mult  # import-time global tracks config
+
+    content = "wal synchronous setting production"
+    tiers = ["core", "procedural", "learned", "episodic", "working"]
+    await _seed_recall_rows(env_db, [
+        (f"row-{t}", content, t, 0.0, 0.8, 0) for t in tiers
+    ])
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "wal synchronous setting"})
+    assert r.status_code == 200
+    scores = {row["id"]: row["score"] for row in r.json()["results"]}
+    base = scores["row-episodic"]
+    for tier in tiers:
+        assert scores[f"row-{tier}"] == pytest.approx(base * mult[tier], abs=0.01)
+
+
+@pytest.mark.asyncio
+async def test_recall_min_sim_floor_excludes_low_sim_ann_rows(env_db, monkeypatch):
+    """WP-G: min_sim (now default 0.3) gates the ANN candidate leg only. An
+    ANN-only row orthogonal to the query vector (cos 0.0) is filler: dropped
+    at the default floor, present when the caller opts out with min_sim=0.0
+    (proves the floor -- not the fixture -- does the filtering). Boundary
+    pin: the filter is ``if sim < min_sim: continue`` (app.py recall), so a
+    row at exactly the 0.3 floor is INCLUDED and one just below (0.29) is
+    EXCLUDED under the default -- a 0.25 or 0.5 default fails one of the two."""
+    await _seed_recall_rows(env_db, [
+        ("fts-row", "zebra deploy checklist for staging environments",
+         "episodic", 0.0, 0.8, None),          # FTS-only leg
+        ("ann-filler", "quarterly budget review notes",
+         "episodic", 0.0, 0.8, 1),             # ANN-only, cos 0.0 vs query
+        ("ann-at-floor", "quarterly budget review notes",
+         "episodic", 0.0, 0.8, _vec_with_cos(0.3)),   # cos 0.3 -> INCLUDED
+        ("ann-below-floor", "quarterly budget review notes",
+         "episodic", 0.0, 0.8, _vec_with_cos(0.29)),  # cos 0.29 -> EXCLUDED
+    ])
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
+        assert r.status_code == 200
+        assert {row["id"] for row in r.json()["results"]} == {
+            "fts-row", "ann-at-floor",
+        }  # ann-filler (cos 0.0) + ann-below-floor (cos 0.29) dropped
+        r2 = await ac.get(
+            "/api/recall",
+            params={"q": "zebra deploy checklist", "min_sim": 0.0},
+        )
+        assert r2.status_code == 200
+    sources = {row["id"]: row["source"] for row in r2.json()["results"]}
+    assert sources == {
+        "fts-row": "fts", "ann-filler": "vector",
+        "ann-at-floor": "vector", "ann-below-floor": "vector",
+    }
+
+
+@pytest.mark.asyncio
+async def test_recall_nonsense_query_returns_empty_not_junk(env_db, monkeypatch):
+    """WP-G: nonsense query with the embedder mocked UP -- FTS matches
+    nothing and the only ANN candidates are orthogonal filler (cos 0.0 <
+    0.3 default floor), so the response is empty rather than junk."""
+    await _seed_recall_rows(env_db, [
+        ("fts-row", "zebra deploy checklist for staging environments",
+         "episodic", 0.0, 0.8, None),
+        ("ann-filler", "quarterly budget review notes",
+         "episodic", 0.0, 0.8, 1),
+    ])
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "zzzqqqxyz"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["results"] == []
+    assert body["low_confidence"] is False

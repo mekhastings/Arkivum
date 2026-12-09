@@ -206,6 +206,7 @@ Same hook works for `codex`/`claude` - just `python -m ark_memory.hook --prompt 
 ```bash
 python -m ark_memory.hook --prompt "user question"
 # prints Relevant memories: - [tier] namespace: content
+# vector-only rows (ANN-leg match) carry a " [vec]" suffix
 ```
 
 No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memory/SKILL.md:1` is installable on any framework via `python /install.py` (cross-platform) or `pip` or `curl /install.sh`.
