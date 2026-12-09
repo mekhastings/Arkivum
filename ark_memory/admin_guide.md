@@ -142,7 +142,12 @@ the original stays restorable.
   disk-full) and must be re-sent in the next flush -- a 201 carrying
   per-item `error` statuses is not a transport failure, so a retry loop
   keyed on HTTP status alone would silently lose them. Retries are
-  idempotent via exact-dedup.
+  idempotent via exact-dedup. Exception (post-hardening finding 7): a
+  batch-wide HTTP **403 or 422** is a permanent refusal -- the hook drops
+  the whole chunk with a one-line stderr warning instead of keeping it.
+  Everything else (401, 408, 429, 5xx, timeouts, transport failure) keeps
+  the chunk for the next flush; 401 stays retryable because a misconfigured
+  key can be fixed later and re-sends are idempotent.
 - **Concurrency gate (D1):** `tests/concurrency_stress_test.py` is a
   one-shot harness (not part of pytest) driving the real app through
   `get_db` (production pragmas) with HDD-class commit latency injected,
