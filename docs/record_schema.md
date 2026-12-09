@@ -64,8 +64,9 @@ logged warning, because a hit-counter failure must never fail a read), which
 pre-v6 DBs skip silently. No recall/boot response shape emits the columns;
 `/export` (json) does include them, since it selects every column except
 the `vec` BLOB (`app.py:export_snapshot`). The counters reflect REST
-recall/boot responses only: MCP direct-mode recall and MCP boot are not
-counted (deferred wiring, tracked in the recall-intelligence plan).
+recall-family and boot responses only (`/api/search` delegates to
+`recall()`, so it counts too): MCP direct-mode recall and MCP boot are
+not counted (deferred wiring, tracked in the recall-intelligence plan).
 
 ### Tier values & D5 policy
 

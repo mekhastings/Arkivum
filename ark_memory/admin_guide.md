@@ -214,7 +214,10 @@ microsecond-scale lockless window remains between the re-read and
 `os.replace`; a fully lockless design was chosen deliberately --
 platform-split locking would violate the single-file replicable constraint.
 A line may therefore be re-sent once more; that is safe because the server
-exact-dedups retains, making duplicate re-sends idempotent. Note the spool
+exact-dedups retains, making duplicate re-sends idempotent. A line appended
+inside that window may instead be lost (the flush's rewrite overwrites it;
+with nothing to rewrite the file is removed) -- same manual-recovery story
+as the dead-letter-free drops above. Note the spool
 cap is soft in one direction: with merge-on-rewrite a flush can transiently
 write up to ~2x the cap (retries + late appends); the bound self-heals on
 the next `_spool_append`.
