@@ -198,8 +198,19 @@ batch-wide status:
 retry queue for it. Recovery is manual: the harness session logs (or the
 operator's own record of what was sent) are the only remaining copies --
 re-send by hand if the content is still wanted. The stderr warnings above
-are the only in-band signal that a drop happened; watch hook stderr for
-`ark: batch rejected`.
+are the only in-band signal that a drop happened: watch hook stderr for
+`ark: batch rejected`, and note the 422 singles fallback ends with a drop
+tally line `ark: N item(s) permanently rejected -- dropped` counting how
+many items that flush dropped permanently.
+
+**Concurrent writers (two hook processes, one machine).** The spool file is
+shared, so an append can land while a flush is mid-flight. Every writer uses
+a per-process temp name (`<spool>.<pid>.tmp` with an atomic `os.replace`),
+so concurrent writers never corrupt each other's temp file, and the flush
+re-reads the spool just before rewriting it, keeping any line that landed
+during its network I/O (merge-on-rewrite: retries first, then late-appends).
+A line may therefore be re-sent once more; that is safe because the server
+exact-dedups retains, making duplicate re-sends idempotent.
 
 ## Ranking decay & contradiction detection (Phase 4)
 

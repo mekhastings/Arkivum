@@ -42,7 +42,7 @@ them via migration v4 (`ark_memory/schema_migration.py:87-88`).
 | `hash_sha256` | TEXT | nullable + index `idx_memories_hash` | v3 (`schema_migration.py:39,42`) | Exact-dedup hash of scrirmed content: NFC + casefold + whitespace normalization (`app.py:1067-1090`) |
 | `superseded_by` | TEXT | nullable + index `idx_memories_superseded` | v3 (`schema_migration.py:40,43`) | Set on merge; points at the canonical memory that replaces this one (`app.py:1454-1457`, `models.py:46-48`) |
 | `vec` | BLOB | nullable | v3 (`schema_migration.py:41`) | Embedding BLOB; consolidated from the legacy `memory_vec` table in the same migration (`schema_migration.py:60-72`) |
-| `recall_hits` | INTEGER | DEFAULT 0 | v6 (`schema_migration.py:_migrate_v6`) | Retrieval hit counter: +1 per /api/recall or /api/boot response that returns the row. Not emitted by the recall/boot response shapes -- but `/api/export` (json) selects every column except `vec`, so it DOES appear in export snapshots (`app.py:export_snapshot`) |
+| `recall_hits` | INTEGER | DEFAULT 0 | v6 (`schema_migration.py:_migrate_v6`) | Retrieval hit counter: +1 per /api/recall or /api/boot response that returns the row. Not emitted by the recall/boot response shapes -- but `/export` (json) selects every column except `vec`, so it DOES appear in export snapshots (`app.py:export_snapshot`) |
 | `last_recalled_at` | INTEGER | nullable | v6 (`schema_migration.py:_migrate_v6`) | Unix seconds of the most recent recall/boot return; NULL until the row is returned once. Same export caveat as `recall_hits` |
 
 Supporting objects: `memories_fts` is `fts5(content, namespace, tier)` with
@@ -61,7 +61,7 @@ were added forward-only by migration v6 (`_migrate_v6`); `/api/recall` and
 inline UPDATE (`app.py:_log_recall_hits` -- exceptions swallowed with a
 logged warning, because a hit-counter failure must never fail a read), which
 pre-v6 DBs skip silently. No recall/boot response shape emits the columns;
-`/api/export` (json) does include them, since it selects every column except
+`/export` (json) does include them, since it selects every column except
 the `vec` BLOB (`app.py:export_snapshot`).
 
 ### Tier values & D5 policy

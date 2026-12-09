@@ -86,8 +86,8 @@ def _transport_boom(calls: list):
     return boom
 
 
-@pytest.mark.parametrize("code,msg", [(403, "Forbidden")])
-def test_flush_403_drops_chunk_marks_degraded_and_warns(spool, monkeypatch, capsys, code, msg):
+def test_flush_403_drops_chunk_marks_degraded_and_warns(spool, monkeypatch, capsys):
+    code, msg = 403, "Forbidden"  # single case: no parametrize residue (R2-6)
     _seed(spool, [_payload(0), _payload(1)])
     calls = []
     monkeypatch.setattr(urllib.request, "urlopen", _boom_factory(code, msg, calls))
@@ -144,6 +144,8 @@ def test_flush_422_falls_back_to_per_item_singles(spool, monkeypatch, capsys):
     err = capsys.readouterr().err
     assert "batch rejected (HTTP 422)" in err
     assert "retrying items individually" in err
+    # R2-5: the per-item drop is no longer silent -- one tally line counts it
+    assert "1 item(s) permanently rejected -- dropped" in err
 
 
 @pytest.mark.parametrize("code,msg", [
