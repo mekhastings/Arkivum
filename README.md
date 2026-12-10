@@ -6,7 +6,7 @@
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy%20memory-server" alt="deploy"/></a>
   <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
-  <img src="https://img.shields.io/badge/tests-12%20passed%20%2B%202%20integration-success" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-191%20passed%20%2B%201%20xfail-success" alt="tests"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
   <img src="https://img.shields.io/badge/mypy-strict-blue" alt="mypy"/>
   <img src="https://img.shields.io/badge/ruff-checked-8A2BE2" alt="ruff"/>
@@ -71,8 +71,9 @@ graph LR
 
 ```bash
 # any machine on 192.168.68.x
+# kind=core gates the stored tier; a client-set tier core/procedural is ignored (D5)
 curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' \
-  -d '{"namespace":"world","tier":"core","content":"I prefer dark mode, 2-space, no emoji","kind":"preference"}'
+  -d '{"namespace":"world","content":"I prefer dark mode, 2-space, no emoji","kind":"core"}'
 
 curl "http://127.0.0.1:8765/api/recall?q=dark%20mode&namespace=world&limit=5" | jq
 # -> {"results":[{"tier":"core","namespace":"world","content":"I prefer...","score":-0.8}]}
@@ -91,6 +92,13 @@ python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
 # Relevant memories:
 # - [episodic] coding: deploy FastAPI with SQLite WAL ...
 ```
+
+**Since the original write-up (P1-P4 shipped):**
+
+- **Hit counters (v6):** `/api/recall` and `/api/boot` bump `recall_hits` / `last_recalled_at` on returned rows -- internal counters, not in response shapes (visible via `/export`; `docs/record_schema.md:46-47,59-62`).
+- **Task-completion digests:** `python -m ark_memory.hook --digest "2-4 sentence distillation"` -> kind `digest`, tier `working`, TTL 7d (`ARK_DIGEST_TTL` overrides), spools offline (`ark_memory/hook.py:421`).
+- **Nightly digest promotion:** `scripts/nightly_promotion.py` promotes digests with `recall_hits>=1` (in TTL window) `working`->`episodic`; cron `25 3 * * *`, operator-installed (`SETUP_memory-server.md:96`).
+- **opencode plugin spike (optional, NOT wired by default):** `plugins/ark-recall-hook/` injects advisory recalls at `execute.before` (advisory-late, never blocks); own Node suite `node --test plugins/ark-recall-hook/tests.mjs` (20 tests, Node 22+).
 
 **MCP (any agent):**
 
@@ -282,7 +290,8 @@ curl http://localhost/api/stats -H "Authorization: Bearer mysecret"
 ```bash
 pip install -e ".[dev]"
 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing
-# 12 passed, 2 integration, <10s unit, 70% unit / 20% integration / 10% contract
+# 191 passed, 1 xfailed (~13s) -- plugin spike has its own Node suite:
+# node --test plugins/ark-recall-hook/tests.mjs  (20 tests, Node 22+)
 pytest -m integration  # real WAL file on tmpfs
 
 ruff check ark_memory
@@ -295,7 +304,10 @@ mypy --strict ark_memory
 
 ### Auto-remember categories
 
-LLM auto-calls `remember` when it sees (no asking):
+LLM auto-calls `remember` when it sees (no asking). Always SEND the tier name
+from the criteria table: the server ignores client-set `core`/`procedural`/
+`learned` and gates the stored tier via `kind` (`kind=core`/`procedural`
+stores that tier; `learned` is promotion-only and stores as `episodic`).
 
 - **world** `core` `procedural`: identity, preferences, setups (`memory-server`), workflows
 - **coding** `learned`: fixes `203/EXEC`, decisions `v1 FTS5 only`
@@ -303,8 +315,9 @@ LLM auto-calls `remember` when it sees (no asking):
 - **visual-media** `learned`: prompt/preset/workflow (`Comfy`, `Resolve`)
 - **3d/blender** `procedural`: model/rig/material/workflow `Blender 4.x`
 - **planning** `episodic`: plan/decision/reflection
+- task finished -> `--digest` (kind `digest`, tier `working`, TTL 7d)
 
-See `.agents/skills/ark-memory/SKILL.md:80` for full taxonomy.
+See `.agents/skills/ark-memory/SKILL.md:111-130` for the criteria table.
 
 ---
 
