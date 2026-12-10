@@ -267,6 +267,34 @@ never clobber each other.
 (`deploy/cron-nightly.sh`) sources `/etc/ark-memory/ark-memory.env` to pass
 the key.
 
+## Digest mode & nightly promotion (recall intelligence, v6)
+
+`/api/recall` and `/api/boot` increment two v6 counter columns on every row
+they return: `recall_hits` and `last_recalled_at`
+(`ark_memory/app.py:_log_recall_hits`; exceptions swallowed, never affects
+the response; column-presence probed so pre-v6 DBs keep working —
+`docs/record_schema.md` "v6 additive note"). The counters are internal: they
+do **not** appear in recall/boot response shapes.
+
+Clients distill completed tasks with
+`python -m ark_memory.hook --digest "<2-4 sentences>"`
+(`ark_memory/hook.py:digest()`): stored as `kind='digest'`, `tier='working'`,
+`importance=0.5`, TTL 7 days (`ARK_DIGEST_TTL` overrides, clamped `>=1`).
+Offline retains spool and flush on the next success; a 422 is dropped, not
+retried. Outcome lines are differentiated (`digest retained` / `digest spooled`
+/ `digest rejected (server 422) -- dropped` / `digest empty`).
+
+`scripts/nightly_promotion.py` (cron `25 3 * * *`, operator-installed per
+`SETUP_memory-server.md`, 10 minutes after the maintenance/TTL-purge cron)
+promotes *proven* digests: `kind='digest'` rows with `recall_hits >= 1` whose
+`last_recalled_at` falls inside their own ttl window move
+`working -> episodic` with `ttl_seconds` cleared. Rows tombstoned or
+superseded are guarded on both the SELECT and the UPDATE (TOCTOU re-check);
+NULL-ttl candidates are promoted with a skip-log line; zero-hit digests are
+untouched and expire via TTL purge. The script never raises (errors go to
+stderr, rc 0), is idempotent (promotion moves the tier out of `working`), and
+logs one `promoted <id> ns=<namespace> kind=digest hits=<n>` line per row.
+
 ## Troubleshooting
 
 - **Memory stored in an unexpected tier**: check the `tier` field in the
