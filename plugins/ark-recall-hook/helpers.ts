@@ -93,3 +93,45 @@ export type RecallChannel = "direct" | "pending";
 export function pickChannel(sessionID: string | undefined): RecallChannel {
   return sessionID === undefined ? "pending" : "direct";
 }
+
+/** WP4 session-start: recall-query cap for the first user prompt text
+ *  (recall.ts applies its own 500-char cap on top; 200 keeps the query
+ *  targeted at the user's actual ask). */
+export const SESSION_QUERY_MAX_CHARS = 200;
+/** Bound for the session-start claim set (oldest-inserted evicted). */
+export const SESSION_START_CAP = 256;
+
+/** The user text of a `session.hook("prompt")` event. SessionPrompt.prompt is
+ *  PromptInput.Prompt ({ text: string, files?, agents?, skills? }), so the
+ *  first-user-message text is directly readable — no namespace-only fallback
+ *  needed. Trimmed and capped to SESSION_QUERY_MAX_CHARS; undefined when
+ *  absent or blank (a blank prompt cannot form a meaningful query, and must
+ *  NOT consume the session's one-shot — see claimSessionStart). */
+export function promptTextOf(event: unknown): string | undefined {
+  const prompt = (event as { prompt?: unknown } | null)?.prompt;
+  if (typeof prompt !== "object" || prompt === null) return undefined;
+  const text = (prompt as { text?: unknown }).text;
+  if (typeof text !== "string") return undefined;
+  const trimmed = text.trim();
+  if (trimmed === "") return undefined;
+  return trimmed.slice(0, SESSION_QUERY_MAX_CHARS);
+}
+
+/** Session-start dedupe guard (WP4): returns true the FIRST time a session is
+ *  seen and claims it, false afterwards — at most ONE session-start injection
+ *  attempt per session (the first prompt with non-blank text); a failed or
+ *  empty recall is not retried within the session. Bounded like seenCommand:
+ *  oldest-inserted session evicted beyond SESSION_START_CAP. */
+export function claimSessionStart(
+  injected: Set<string>,
+  sessionID: string,
+): boolean {
+  if (injected.has(sessionID)) return false;
+  injected.add(sessionID);
+  while (injected.size > SESSION_START_CAP) {
+    const oldest = injected.values().next().value;
+    if (oldest === undefined) break;
+    injected.delete(oldest);
+  }
+  return true;
+}
