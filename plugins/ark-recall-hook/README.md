@@ -1,9 +1,15 @@
-# ark-recall-hook (WP-T spike)
+# ark-recall-hook (WP-T spike + WP4 session-start injection)
 
-opencode V2 plugin that injects **advisory lessons from the Arkivum shared
-memory** into a session when the agent is about to run a dangerous-class
-shell command (`git push --force`, `rm -rf`, `ssh`, mutating `curl`,
-`Remove-Item -Recurse -Force`, `deploy`, ...).
+opencode V2 plugin with two injection behaviors, both **advisory** and
+**fail-open**:
+
+1. **Session-start injection (WP4)** — when a session's first user prompt is
+   admitted, recall runs against that prompt's text and a `Relevant memories:`
+   block is injected into the session context automatically ("the agent must
+   get memory automatically"). See [Session-start injection (WP4)](#session-start-injection-wp4).
+2. **Dangerous-command advisory (WP-T)** — lessons surface when the agent is
+   about to run a dangerous-class shell command (`git push --force`, `rm -rf`,
+   `ssh`, mutating `curl`, `Remove-Item -Recurse -Force`, `deploy`, ...).
 
 > **Oracle ruling (accepted spike outcome — CLASS 1 advisory-late injection):**
 > the lesson is **advisory**, injected at the **T+1 step boundary**. It is
@@ -16,12 +22,12 @@ shell command (`git push --force`, `rm -rf`, `ssh`, mutating `curl`,
 
 | File | Role |
 |---|---|
-| `package.json` | Plugin manifest. Sole dep: `@opencode/plugin` (`"latest"` — resolved to 2.5.0 at build time; the `latest` tag is not pinned, so version resolution is uncertain across installs). |
-| `index.ts` | The plugin: `Plugin.define({ id: "ark-recall-hook", setup })`, registers `ctx.tool.hook("execute.before", ...)` + channel-B `ctx.session.hook("context", ...)`. Re-exports the pure helpers below. |
-| `helpers.ts` | Pure host-independent helpers (event-shape readers, djb2 hash, dedupe/session-cap map, channel picker) — unit-tested directly; `index.ts` needs a live host, so the testable logic lives here. |
+| `package.json` | Plugin manifest. Sole dep: `@opencode/plugin` (`"latest"` — resolved to 2.5.1 at build time; the `latest` tag is not pinned, so version resolution is uncertain across installs). |
+| `index.ts` | The plugin: `Plugin.define({ id: "ark-recall-hook", setup })`, registers `ctx.tool.hook("execute.before", ...)`, channel-B `ctx.session.hook("context", ...)`, and WP4 `ctx.session.hook("prompt", ...)` (session-start injection). Re-exports the pure helpers below. |
+| `helpers.ts` | Pure host-independent helpers (event-shape readers, djb2 hash, dedupe/session-cap map, channel picker, WP4 `promptTextOf`/`claimSessionStart`) — unit-tested directly; `index.ts` needs a live host, so the testable logic lives here. |
 | `patterns.ts` | Pure command-class regex rules (`matches(cmd) -> {id} \| null`). |
-| `recall.ts` | Pure fail-open client for `GET /api/recall` (500 ms timeout, no retry, degraded-log throttle). |
-| `format.ts` | Pure renderer: header + up to 3 `- [<tier>] <namespace>: <content>` lines, ~600-char cap. |
+| `recall.ts` | Pure fail-open client for `GET /api/recall` (500 ms timeout, no retry, degraded-log throttle; optional `namespace` argument — WP4). |
+| `format.ts` | Pure renderer: header + up to 3 `- [<tier>] <namespace>: <content>` lines, ~600-char cap. Two headers: the command-class advisory header (default) and `SESSION_START_HEADER` (`"Relevant memories:"`, WP4). |
 | `mock-server.mjs` | Stand-in Arkivum server for demos/tests (port 8781, `PORT` override). |
 | `probe.mjs` | Step-1 probe: log-only `execute.before` hook that dumps the live event shape (also serves as the design's "probe-plugin.mjs"). |
 | `tests.mjs` | `node:test` suite for the pure modules. |
@@ -40,6 +46,60 @@ build**. Therefore:
 This is the CLASS 1 ruling: *lesson injected at T+1 step boundary — advisory,
 not pre-execution*. Any expectation of pre-execution interception would be a
 different (veto-like) class and is out of scope for this spike.
+
+## Session-start injection (WP4)
+
+When a session's first user prompt is admitted, the plugin fetches recall for
+that prompt's text and injects a `Relevant memories:` block into the session
+context — the agent gets shared memory automatically, with no user action.
+
+### Chosen hook: `ctx.session.hook("prompt", ...)` — and why
+
+The installed `@opencode/plugin@2.5.1` typings were the source of truth:
+
+- The older candidates **do not exist** in this API: `chat.message` and
+  `experimental.chat.system.transform` have zero matches anywhere in
+  `dist/`, and the plugin `Context` (`dist/promise/plugin.d.ts:27-64`) has no
+  `chat` domain — only `session`, `tool`, `event`, etc.
+- `SessionHooks` (`dist/promise/session.d.ts:197-215`) offers
+  `fork | prompt | context | compaction | generate | title | ...`. Of these,
+  **`prompt` is the only hook that both fires when a user message is admitted
+  and carries the user's text**: `SessionPrompt` (`session.d.ts:14-20`) is
+  `{ sessionID, messageID, prompt: DeepMutable<PromptInput.Prompt>, delivery }`,
+  and `PromptInput.Prompt` (`@opencode/schema` `prompt-input.d.ts:46-47`) is
+  `{ text: Schema.String, files?, agents?, skills? }`.
+- `context` was **rejected** despite already being registered (channel B):
+  auxiliary requests (title generation, compaction, generate) "share the
+  Session's hook identity" (`session.d.ts:62-65`) and `SessionContext` carries
+  no `kind` field (`SessionRequestKind` appears only on the
+  model.resolve/http/ws events) — a once-per-session guard could be consumed
+  by a title-build context event before the agent loop ever sees the memory.
+  It also buries the user text inside provider-metadata-wrapped `messages`.
+
+### Delivery, dedupe, query
+
+- **Delivery** reuses the proven append-only channel
+  `ctx.session.instructions.entry.put(...)` (same `putInstruction` as channel
+  A — defensive, throttled "injection unavailable" log, never mutates event
+  input, CLASS 1 ruling intact). The block lands in the next context build —
+  the model request for the admitted prompt when the host awaits the hook
+  callback (`ModelHooks` returns `Promise<Registration>`, so awaiting is
+  supported), worst case the following step.
+- **Query** = the first user prompt's text, trimmed and capped at 200 chars
+  (`promptTextOf`, `helpers.ts`). Because the `prompt` hook sees the user
+  text directly, no namespace-only fallback is needed. A blank first prompt
+  does not consume the session's one-shot.
+- **Dedupe** = at most **one attempt per session** (`claimSessionStart`,
+  bounded set, oldest evicted at 256). A failed/empty recall is not retried
+  within the session — same no-retry-storm philosophy as the command dedupe.
+- **Namespace** = `ARK_NAMESPACE` env override, else `world`, sent as
+  `&namespace=` on the recall query (the dangerous-command path sends no
+  namespace — server-wide search, unchanged).
+- **Fail-open** = identical to the WP-T path: missing `ARK_API_KEY` logs once
+  and stays inert; server error / 401 / 500 ms timeout => no injection, at
+  most one throttled `ark: recall degraded (...)` line, never a broken
+  session. Everything is wrapped in try/catch and nothing is thrown into the
+  host.
 
 ## Assumptions (probe-confirm before trusting production behavior)
 
@@ -108,8 +168,27 @@ cd plugins/ark-recall-hook && npm install
 - **`ARK_API_KEY`** — REQUIRED for production use. It is **not currently in
   the machine environment**; the operator must add it to the opencode server
   env before the hook can recall anything (without it the hook logs once and
-  stays inert).
+  stays inert — both behaviors).
 - `ARK_MEMORY_URL` — optional; defaults to `http://127.0.0.1:8765` (set to your memory server's URL when remote).
+- `ARK_NAMESPACE` — optional (WP4); scopes the **session-start** recall to a
+  namespace, defaulting to `world` when unset. Set it to your project namespace
+  (e.g. a `project:slug`) when memories live outside `world`. The
+  dangerous-command advisory is unaffected (server-wide search).
+
+### Operator steps still pending (registration is NOT done)
+
+The plugin is deliberately **not registered** yet — it is blocked on operator
+env setup. To activate:
+
+1. Export the env vars into the opencode server environment:
+   `ARK_API_KEY` (required), `ARK_MEMORY_URL` (if remote), `ARK_NAMESPACE`
+   (optional).
+2. Add the registration snippet to `opencode.jsonc`:
+   `"plugins": [..., "./plugins/ark-recall-hook"]`.
+3. Restart opencode so the plugin (and the new env) is picked up.
+
+Do NOT edit `~/.config/opencode/opencode.jsonc` from agent sessions until the
+operator has done steps 1-3.
 
 ## Mock demo (no Arkivum server needed)
 
@@ -139,9 +218,13 @@ node --test plugins/ark-recall-hook/tests.mjs
 
 Covers the pure modules (`patterns`, `format`, `recall` incl. mock server,
 fail-open paths) and the host-independent helpers re-exported by `index.ts`
-(via `helpers.ts`: event-shape readers, dedupe/session caps, channel
-picker). The plugin wiring itself (hook registration, live injection) still
-needs a live host — see probe.
+(via `helpers.ts`: event-shape readers, dedupe/session caps, channel picker,
+WP4 `promptTextOf`/`claimSessionStart`). The WP4 session-start path is tested
+end-to-end minus the host glue: `promptTextOf` -> `recall` (mock server /
+401 / no-key) -> `formatMemories(..., "Relevant memories:")`, plus the
+namespace query-param assertions (sent when passed, absent for the
+dangerous-command path). The plugin wiring itself (hook registration, live
+injection) still needs a live host — see probe.
 
 ## Rollback
 
@@ -160,7 +243,9 @@ when the design doc is available:
 - No mutation or rewriting of `event.input` / the command (append-only).
 - No retry/backoff: one 500 ms attempt per trigger, fail-open.
 - No API-key management UI or rotation (operator sets `ARK_API_KEY`).
-- No namespace/tier filtering or ranking tweaks (`limit=3`, server defaults).
+- No namespace/tier filtering or ranking tweaks beyond the WP4 session-start
+  `namespace` param (`limit=3` everywhere; the dangerous-command path keeps
+  server defaults — no namespace, no tier filter).
 - No writes to Arkivum (retain/feedback) from the hook — recall is read-only.
 - No telemetry/metrics beyond the throttled degraded log line.
 - No `rm -fr` (reversed-flag) matching — the design regex is `rm\s+-[rR][fF]`

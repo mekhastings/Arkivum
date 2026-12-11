@@ -21,7 +21,7 @@ import http from "node:http";
 import { once } from "node:events";
 
 import { matches } from "./patterns.ts";
-import { formatMemories } from "./format.ts";
+import { formatMemories, SESSION_START_HEADER } from "./format.ts";
 import { recall, __resetThrottleState } from "./recall.ts";
 import {
   hashCommand,
@@ -30,9 +30,13 @@ import {
   sessionIdOf,
   seenCommand,
   pickChannel,
+  promptTextOf,
+  claimSessionStart,
   SHELL_TOOL_IDS,
   DEDUPE_CAP,
   SESSION_CAP,
+  SESSION_QUERY_MAX_CHARS,
+  SESSION_START_CAP,
 } from "./helpers.ts";
 import { startMockServer } from "./mock-server.mjs";
 
@@ -298,4 +302,152 @@ test("helpers: seenCommand bounds tracked sessions at SESSION_CAP (EGM N1)", () 
 test("helpers: pickChannel routes by sessionID presence", () => {
   assert.equal(pickChannel("ses_1"), "direct"); // channel A
   assert.equal(pickChannel(undefined), "pending"); // channel B
+});
+
+// --- session-start injection (WP4) -------------------------------------------
+// The prompt handler in index.ts is thin glue (host-only, like the tool
+// handler); its testable logic is promptTextOf + claimSessionStart + recall +
+// formatMemories, composed here exactly as index.ts composes them.
+
+test("session-start: promptTextOf extracts, trims, caps user text", () => {
+  assert.equal(
+    promptTextOf({ prompt: { text: "  fix the recall bug  " } }),
+    "fix the recall bug",
+  );
+  const long = promptTextOf({ prompt: { text: "x".repeat(500) } });
+  assert.equal(long.length, SESSION_QUERY_MAX_CHARS);
+  // blank / missing text cannot form a query -> undefined (and must NOT
+  // consume the session's one-shot; that is claimSessionStart's job).
+  assert.equal(promptTextOf({ prompt: { text: "   \t " } }), undefined);
+  assert.equal(promptTextOf({ prompt: {} }), undefined);
+  assert.equal(promptTextOf({ prompt: { text: 42 } }), undefined);
+  assert.equal(promptTextOf({}), undefined);
+  assert.equal(promptTextOf(null), undefined);
+});
+
+test("session-start: claimSessionStart fires once per session, bounded", () => {
+  const injected = new Set();
+  assert.equal(claimSessionStart(injected, "s1"), true); // first prompt
+  assert.equal(claimSessionStart(injected, "s1"), false); // later prompt: skip
+  assert.equal(claimSessionStart(injected, "s2"), true); // guard is per session
+  // bounded: oldest-inserted session evicted beyond SESSION_START_CAP
+  const big = new Set();
+  for (let i = 0; i < SESSION_START_CAP + 1; i++) {
+    claimSessionStart(big, `s${i}`);
+  }
+  assert.ok(big.size <= SESSION_START_CAP, `set size was ${big.size}`);
+  assert.equal(big.has("s0"), false); // oldest evicted
+  assert.equal(big.has(`s${SESSION_START_CAP}`), true); // newest kept
+});
+
+test("session-start: mocked recall hit renders a Relevant memories: block", async (t) => {
+  const mock = await startMockServer();
+  t.after(() => mock.stop());
+  // Compose exactly like index.ts's promptHandler does.
+  const event = {
+    sessionID: "ses_1",
+    prompt: { text: "how do I deploy the memory server?" },
+  };
+  const text = promptTextOf(event);
+  assert.equal(text, "how do I deploy the memory server?");
+  const results = await recall(
+    text,
+    { ARK_API_KEY: "test-key", ARK_MEMORY_URL: mock.url },
+    "world",
+  );
+  const block = formatMemories(results, SESSION_START_HEADER);
+  const lines = block.split("\n");
+  assert.equal(lines[0], "Relevant memories:");
+  assert.equal(lines.length, 2); // header + the single mock lesson
+  assert.equal(
+    lines[1],
+    "- [episodic] world: LESSON: never git push --force to main without checking with the operator first",
+  );
+  assert.equal(mock.getRequests(), 1);
+});
+
+test("session-start: namespace override reaches the query; 401 => no block, no throw", async (t) => {
+  let seenUrl = null;
+  const server = http.createServer((req, res) => {
+    seenUrl = req.url ?? null;
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(
+    () =>
+      new Promise((done) => {
+        server.close(() => done());
+      }),
+  );
+
+  const original = console.log;
+  const lines = [];
+  console.log = (line) => {
+    lines.push(String(line));
+  };
+  let block;
+  try {
+    const text = promptTextOf({ prompt: { text: "deploy please" } });
+    const results = await recall(text, {
+      ARK_API_KEY: "bad-key",
+      ARK_MEMORY_URL: `http://127.0.0.1:${server.address().port}`,
+    }, "proj-x");
+    block = formatMemories(results, SESSION_START_HEADER); // [] => ""
+  } finally {
+    console.log = original;
+  }
+
+  assert.equal(block, "", "401 must yield no injection");
+  assert.ok(seenUrl.includes("namespace=proj-x"), `url was ${seenUrl}`);
+  assert.equal(
+    lines.filter((l) => l.includes("ark: recall degraded")).length,
+    1,
+    "exactly one degraded line expected",
+  );
+});
+
+test("session-start: inert without ARK_API_KEY (same one-line log)", async () => {
+  const original = console.log;
+  let logged = 0;
+  console.log = () => {
+    logged += 1;
+  };
+  try {
+    const results = await recall(
+      promptTextOf({ prompt: { text: "hello" } }),
+      {}, // no ARK_API_KEY, no ARK_MEMORY_URL
+      "world",
+    );
+    const block = formatMemories(results, SESSION_START_HEADER);
+    assert.deepEqual(results, []);
+    assert.equal(block, "");
+    assert.equal(logged, 1, "missing-key notice must be logged exactly once");
+  } finally {
+    console.log = original;
+  }
+});
+
+test("recall: sends NO namespace param unless one is passed (dangerous-command path unchanged)", async (t) => {
+  let seenUrl = null;
+  const server = http.createServer((req, res) => {
+    seenUrl = req.url ?? null;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ results: [] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(
+    () =>
+      new Promise((done) => {
+        server.close(() => done());
+      }),
+  );
+  await recall("git push --force", {
+    ARK_API_KEY: "k",
+    ARK_MEMORY_URL: `http://127.0.0.1:${server.address().port}`,
+  }); // no namespace argument — the WP-T call shape
+  assert.ok(seenUrl.startsWith("/api/recall?q="), `url was ${seenUrl}`);
+  assert.ok(!seenUrl.includes("namespace="), `url was ${seenUrl}`);
 });

@@ -6,6 +6,9 @@
  * Contract:
  * - single GET {ARK_MEMORY_URL || "http://127.0.0.1:8765"}/api/recall
  *   ?q=<command trimmed, sliced to 500 chars>&limit=3
+ *   [&namespace=<ns> — only when a non-empty `namespace` argument is passed;
+ *   WP4 session-start passes ARK_NAMESPACE || "world", the dangerous-command
+ *   path passes none => server-wide search, unchanged from WP-T]
  * - X-API-Key header from env.ARK_API_KEY (Arkivum app.py require_api_key
  *   accepts X-API-Key or Authorization; we send X-API-Key).
  * - missing key: log-once skip, return [].
@@ -58,6 +61,10 @@ function logDegradedThrottled(reason: string): void {
 export async function recall(
   command: string,
   env: RecallEnv = process.env,
+  /** WP4: optional namespace filter sent as &namespace=<ns> (e.g. the
+   *  session-start default "world" or an ARK_NAMESPACE override). Omitted by
+   *  the dangerous-command path => server-wide search, unchanged. */
+  namespace?: string,
 ): Promise<RecallMemory[]> {
   const apiKey = env.ARK_API_KEY;
   if (typeof apiKey !== "string" || apiKey === "") {
@@ -78,6 +85,9 @@ export async function recall(
   }
   url.searchParams.set("q", command.trim().slice(0, QUERY_MAX_CHARS));
   url.searchParams.set("limit", String(RECALL_LIMIT));
+  if (typeof namespace === "string" && namespace !== "") {
+    url.searchParams.set("namespace", namespace);
+  }
 
   try {
     const res = await fetch(url, {
