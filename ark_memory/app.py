@@ -1054,6 +1054,39 @@ _DIST = Path(__file__).parent.parent / "ui" / "dist"
 if _DIST.exists():
     app.mount("/ui", StaticFiles(directory=str(_DIST), html=True), name="ui")
 
+def _mcp_transport_security():
+    """mcp>=2.1 auto-enables DNS-rebinding protection when streamable_http_app()
+    gets its default host=127.0.0.1, allowing ONLY localhost Host headers -- so
+    real LAN clients (Host: <server-ip>:8765) got 421 "Invalid Host header"
+    (caught live 2026-12-11 after the task-group fix deployed). Allow the
+    machine's own addresses + localhost; extend via ARK_MCP_ALLOWED_HOSTS
+    (comma-separated, e.g. a Caddy domain: memory.example.org:*)."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    hosts: list[str] = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    try:
+        import socket
+
+        for info in socket.getaddrinfo(socket.gethostname(), None):
+            ip = info[4][0]
+            hosts.append(f"[{ip}]:*" if ":" in ip else f"{ip}:*")
+    except OSError:
+        pass
+    hosts += [h.strip() for h in os.getenv("ARK_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    origins: list[str] = []
+    for h in hosts:
+        base = h.rsplit(":", 1)[0]
+        origins += [f"http://{base}:*", f"http://{base}"]
+    seen: set[str] = set()
+    hosts = [h for h in hosts if not (h in seen or seen.add(h))]
+    origins = [o for o in origins if not (o in seen or seen.add(o))]
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts,
+        allowed_origins=origins,
+    )
+
+
 # mount MCP Streamable HTTP + SSE at /mcp for any agent (mixture: REST at /api + MCP at /mcp share same DB)
 # Use / as internal path when mounted at /mcp so POST http://host/mcp hits the MCP server
 try:
@@ -1062,7 +1095,10 @@ try:
     _mcp_server = get_mcp_server()
     # Streamable HTTP is the new standard; SSE is legacy but opencode still tries SSE first
     try:
-        _mcp_http = _mcp_server.streamable_http_app(streamable_http_path="/")
+        _mcp_http = _mcp_server.streamable_http_app(
+            streamable_http_path="/",
+            transport_security=_mcp_transport_security(),
+        )
         app.mount("/mcp", _mcp_http)
     except Exception:
         # fallback to SSE app if streamable not available
