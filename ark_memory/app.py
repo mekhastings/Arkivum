@@ -1070,6 +1070,16 @@ def _mcp_transport_security():
         for info in socket.getaddrinfo(socket.gethostname(), None):
             ip = info[4][0]
             hosts.append(f"[{ip}]:*" if ":" in ip else f"{ip}:*")
+        # Default-route source IP via UDP connect (sends no packet): covers
+        # servers whose hostname maps to 127.0.1.1 in /etc/hosts, so the LAN
+        # address never shows up in getaddrinfo (caught live 2026-12-11:
+        # first Host-allow fix still 421'd on the server's real IP).
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))
+            hosts.append(f"{s.getsockname()[0]}:*")
+        finally:
+            s.close()
     except OSError:
         pass
     hosts += [h.strip() for h in os.getenv("ARK_MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
