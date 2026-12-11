@@ -19,6 +19,7 @@ import sys
 from typing import Annotated, Optional
 
 import aiosqlite
+import httpx
 
 # reuse DB pragmas/schema - avoid circular import with app.py
 from .db import HDD_PRAGMAS, SCHEMA, new_id, now_ts
@@ -72,7 +73,6 @@ def _use_http_proxy() -> str | None:
     return "http://127.0.0.1:8765"
 
 async def _http_get(path: str, params: dict | None = None):
-    import httpx
     base = _use_http_proxy()
     assert base
     url = f"{base}{path}"
@@ -82,7 +82,6 @@ async def _http_get(path: str, params: dict | None = None):
         return r.json()
 
 async def _http_post(path: str, json_data: dict | None = None, params: dict | None = None):
-    import httpx
     base = _use_http_proxy()
     assert base
     url = f"{base}{path}"
@@ -97,6 +96,23 @@ def _http_headers():
     if k:
         h["X-API-Key"] = k
     return h
+
+def _proxy_error_json(exc: Exception, **extra) -> str:
+    """WP2: structured JSON for proxy-call failures instead of letting
+    raise_for_status propagate (FastMCP masks it as "Error executing tool").
+    Extracts FastAPI {"detail": ...} from the response body; falls back to
+    str(exc). Carries http_status when the failure is an HTTPStatusError."""
+    out: dict = {"error": str(exc)}
+    if isinstance(exc, httpx.HTTPStatusError):
+        out["http_status"] = exc.response.status_code
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict) and body.get("detail"):
+                out["error"] = body["detail"]
+        except Exception:
+            pass
+    out.update(extra)
+    return json.dumps(out, ensure_ascii=False)
 
 # direct DB helpers (server host / direct mode)
 def _recall_low_confidence(results: list) -> bool:
@@ -122,11 +138,11 @@ def create_mcp_server() -> "MCPServer":
         raise RuntimeError("mcp package not installed: pip install mcp")
     server = MCPServer(name="ark-memory", title="Ark Memory", description="Shared 3-layer agent memory (WAL+FTS5+BFS)", version="0.1.0")
 
-    @server.tool(description="Save memory - tier working/episodic/learned/core/procedural, namespace world|coding|music|art|visual-media|planning|project:slug")
+    @server.tool(description="Save memory - tier working/episodic honored; core/procedural server-gated via kind; learned promotion-only (see tier_transition_logic.md). Response carries requested_tier/tier_adjusted. namespace world|coding|music|art|visual-media|planning|project:slug")
     async def remember(
         content: Annotated[str, "memory text, 1..10000 chars"],
         namespace: Annotated[Optional[str], "defaults: .ark-project > ARK_PROJECT env > world"] = None,
-        tier: Annotated[str, "working|episodic|learned|core|procedural"] = "episodic",
+        tier: Annotated[str, "working|episodic honored; core/procedural gated via kind; learned promotion-only"] = "episodic",
         kind: Annotated[str, "fact|event|preference|decision"] = "fact",
         agent: Annotated[Optional[str], "opencode|codex|custom"] = None,
         ttl_seconds: Annotated[Optional[int], "TTL for working tier, null durable"] = None,
@@ -135,10 +151,13 @@ def create_mcp_server() -> "MCPServer":
     ) -> str:
         namespace = resolve_namespace(namespace)
         if _use_http_proxy():
-            out = await _http_post("/api/retain", json_data={
-                "content": content, "namespace": namespace, "tier": tier, "kind": kind,
-                "agent": agent, "ttl_seconds": ttl_seconds, "importance": importance, "metadata": metadata
-            })
+            try:
+                out = await _http_post("/api/retain", json_data={
+                    "content": content, "namespace": namespace, "tier": tier, "kind": kind,
+                    "agent": agent, "ttl_seconds": ttl_seconds, "importance": importance, "metadata": metadata
+                })
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e)
             return json.dumps(out)
         # direct DB
         # Phase 1 parity: never_persist refusal + secret scrim BEFORE the
@@ -200,7 +219,10 @@ def create_mcp_server() -> "MCPServer":
             params = {"q": q, "limit": str(limit)}
             if namespace: params["namespace"] = namespace
             if tier: params["tier"] = tier
-            out = await _http_get("/api/recall", params=params)
+            try:
+                out = await _http_get("/api/recall", params=params)
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e)
             return json.dumps(out, ensure_ascii=False)
         # direct DB
         db = await _db_execute("")
@@ -256,7 +278,11 @@ def create_mcp_server() -> "MCPServer":
     ) -> str:
         score = max(-1.0, min(1.0, float(score)))
         if _use_http_proxy():
-            out = await _http_post("/api/feedback", json_data={"memory_id": memory_id, "score": score})
+            try:
+                out = await _http_post("/api/feedback", json_data={"memory_id": memory_id, "score": score})
+            except httpx.HTTPStatusError as e:
+                # parity with the direct path's error shape (carries memory_id)
+                return _proxy_error_json(e, memory_id=memory_id)
             return json.dumps(out)
         # direct DB: busy_timeout-guarded single UPDATE, same clamp as server
         db = await _db_execute("")
@@ -288,7 +314,10 @@ def create_mcp_server() -> "MCPServer":
         new_id: Annotated[str, "canonical memory id to keep"],
     ) -> str:
         if _use_http_proxy():
-            out = await _http_post("/api/merge", json_data={"old_id": old_id, "new_id": new_id})
+            try:
+                out = await _http_post("/api/merge", json_data={"old_id": old_id, "new_id": new_id})
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e)
             return json.dumps(out)
         # direct DB: same guards as POST /api/merge
         db = await _db_execute("")
@@ -334,7 +363,7 @@ def create_mcp_server() -> "MCPServer":
         finally:
             await db.close()
 
-    @server.tool(description="Windowed graph BFS - ego window hops=1..3 limit 1..200, avoids >1000 node dump")
+    @server.tool(description="Windowed graph BFS from center entity id {namespace}:{mention} - entities are extracted from @mentions only and v1 has no edge writer, so the ego window is typically the center node alone. hops=1..3 limit 1..200, avoids >1000 node dump")
     async def graph_ego(
         center: Annotated[str, "entity id, e.g. coding:foo"],
         hops: Annotated[int, "1..3"] = 2,
@@ -345,7 +374,10 @@ def create_mcp_server() -> "MCPServer":
         if _use_http_proxy():
             params = {"center": center, "hops": str(hops), "limit": str(limit), "min_weight": str(min_weight)}
             if namespace: params["namespace"] = namespace
-            out = await _http_get("/api/graph/ego", params=params)
+            try:
+                out = await _http_get("/api/graph/ego", params=params)
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e, center=center)
             return json.dumps(out, ensure_ascii=False)
         db = await _db_execute("")
         try:
@@ -402,7 +434,10 @@ def create_mcp_server() -> "MCPServer":
         goal: Annotated[Optional[str], "synthesis goal"] = None,
     ) -> str:
         if _use_http_proxy():
-            out = await _http_post("/api/reflect", params={"namespace": namespace, "goal": goal} if goal else {"namespace": namespace})
+            try:
+                out = await _http_post("/api/reflect", params={"namespace": namespace, "goal": goal} if goal else {"namespace": namespace})
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e)
             return json.dumps(out, ensure_ascii=False)
         db = await _db_execute("")
         try:
@@ -419,6 +454,8 @@ def create_mcp_server() -> "MCPServer":
             try:
                 out = await _http_get("/healthz")
                 return json.dumps(out, ensure_ascii=False)
+            except httpx.HTTPStatusError as e:
+                return _proxy_error_json(e, status="proxy_error")
             except Exception as e:
                 return json.dumps({"status": "proxy_error", "error": str(e)})
         db = await _db_execute("")
@@ -441,7 +478,6 @@ def create_mcp_server() -> "MCPServer":
         if _use_http_proxy():
             # use export as boot source
             try:
-                import httpx
                 base = _use_http_proxy()
                 url = f"{base}/export"
                 params = {}
