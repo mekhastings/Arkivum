@@ -1,6 +1,6 @@
 # Universal installer for Windows (PowerShell) - any agent
 $Url = $env:ARK_MEMORY_URL
-if (-not $Url) { $Url = "http://127.0.0.1:8765" }
+if (-not $Url) { $Url = "http://127.0.0.1:8765" }  # default; set $env:ARK_MEMORY_URL for a remote memory server
 $Repo = "https://github.com/mekhastings/Arkivum.git"
 Write-Host "Ark Memory installer -> $Url"
 
@@ -8,7 +8,7 @@ pip install -q "git+$Repo" 2>$null
 if (-not $?) { pip install -q -e . 2>$null }
 
 $skillSrc = $null
-foreach ($cand in @(".\.agents\skills\ark-memory\SKILL.md", "$env:USERPROFILE\AppData\Local\Temp\ark-skill\SKILL.md")) {
+foreach ($cand in @(".\.agents\skills\ark-memory\SKILL.md", "$env:TEMP\ark-skill\SKILL.md")) {
   if (Test-Path $cand) { $skillSrc = $cand; break }
 }
 if (-not $skillSrc) {

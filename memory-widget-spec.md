@@ -1,7 +1,7 @@
 # Ark Memory Widget - Build Spec (v1) - Path 2 Lightweight 3-Layer
 
-**Status:** Draft for approval - no install on `memory-server` until approved  
-**Target Host:** `memory-server` `Apple Inc. memory-server` `Ubuntu 24.04.4 LTS` `4 CPUs 7.6GiB` `HDD 93.9GB free` `wlan0 wifi` + `actions.runner 1.55GB idle` `memory-server:8765` exposed  
+**Status:** Draft for approval - no install on the memory server until approved  
+**Target Host:** small Linux memory server (spinning HDD, constrained RAM/CPU), `:8765` exposed on LAN  
 **Constraint:** `MemoryMax=600M CPUQuota=35% IOWeight=10` `Disk I/O` is bottleneck (12:27 AM spikes) not RAM. No `Docker/Postgres/Qdrant` on critical path.  
 **Project Scope:** Memory widget only (standalone `GET /ui` + embeddable `<ark-memory-browser>` Web Component for future Agent OS). OS is separate project.
 
@@ -12,19 +12,19 @@ Provide network-reachable, 3-layer agentic memory (Working/Episodic/Semantic+Pro
 ## 2. Architecture
 
 ```
-Clients (MacBook Air, opencode, codex, future OS) --MCP+REST(ApiKey)--> memory-server:8765
+Clients (laptops, opencode, codex, future OS) --MCP+REST(ApiKey)--> memory-server:8765
                                                                           |
                                                                           v
-                                          FastAPI (uvicorn) + aiosqlite --WAL--> /opt/ark-memory/memory.db
-                                                                               + /opt/ark-memory/scratch (tmpfs 512M)
-                                                                               + /srv/assets/{hash} (visual-media binaries reference only)
+                                          FastAPI (uvicorn) + aiosqlite --WAL--> $ARK_DATA_DIR/memory.db
+                                                                               + $ARK_DATA_DIR/scratch (tmpfs 512M)
+                                                                               + $ARK_ASSETS_DIR/{hash} (visual-media binaries reference only)
                                                                           |
                                                                           v
                                                                    Static /ui dist/ (HTMX + force-graph canvas ~150KB)
 ```
 
-- **Source of truth:** Single `memory.db` `SQLite WAL` on `memory-server` HDD only. Clients never open file directly - HTTP/MCP over `wlan0`. No git sync in hot path; nightly `git` snapshot is read-only export for backup.
-- **Network:** `0.0.0.0:8765` `API_KEY` header. LAN via `192.168.x`. Internet optional via `Tailscale` (preferred) or `Caddy` TLS - do not expose bare `wlan0`.
+- **Source of truth:** Single `memory.db` `SQLite WAL` on the memory server's HDD only. Clients never open file directly - HTTP/MCP over the network. No git sync in hot path; nightly `git` snapshot is read-only export for backup.
+- **Network:** `0.0.0.0:8765` `API_KEY` header. LAN-only by default. Internet access, if ever needed, via a VPN overlay or a reverse proxy with TLS - never expose the bare wifi interface.
 - **Process:** `systemd ark-memory.service` single writer, many readers.
 
 ## 3. Data Model (SQLite)
@@ -81,8 +81,8 @@ GET  /healthz
 
 **Build:** `ui/src` (Preact ~12KB + force-graph ~150KB) -> `ui/dist/` static. Served at `GET /ui` (standalone) and as npm `ark-memory-ui`.
 
-- **Standalone:** `http://memory-server:8765/ui` search + list + detail + entities + graph views, `BM25` toggle, `namespace/tier` filters, `importance` slider, `TTL` badge.
-- **Embeddable:** `<ark-memory-browser namespace="visual-media" project="shoots-2026-09" view="list|graph" hops="2" limit="80"></ark-memory-browser>` or `<iframe src="http://memory-server:8765/ui?embed=1&namespace=art">`. Shared `fetch` client to `/api`.
+- **Standalone:** `http://127.0.0.1:8765/ui` search + list + detail + entities + graph views, `BM25` toggle, `namespace/tier` filters, `importance` slider, `TTL` badge.
+- **Embeddable:** `<ark-memory-browser namespace="visual-media" project="shoots-2026-09" view="list|graph" hops="2" limit="80"></ark-memory-browser>` or `<iframe src="http://127.0.0.1:8765/ui?embed=1&namespace=art">`. Shared `fetch` client to `/api`.
 - **Graph Windowing (>1000):** Client keeps 80-150 nodes live. Center node controls BFS window: click node -> `center=newId -> GET /api/graph/ego -> diff -> remove hops>2, add newcomers`. Controls: `hops 1/2/3`, `limit 50-200`, `minWeight`. Full `33k` never serialized; HDD only serves one `BFS LIMIT 80` per pan (~5-15ms WAL).
 
 ## 6. Resource Guardrails
@@ -90,20 +90,20 @@ GET  /healthz
 **systemd `ark-memory.service`:**
 ```
 [Service]
-ExecStart=/opt/ark-memory/venv/bin/uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
+ExecStart=$ARK_DATA_DIR/venv/bin/uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
 MemoryMax=600M
 CPUQuota=35%
 IOWeight=10
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
-ExecStartPre=/bin/mkdir -p /opt/ark-memory/scratch
-ExecStartPre=/bin/mount -o size=512M -t tmpfs tmpfs /opt/ark-memory/scratch || true
-Environment=ARK_DB=/opt/ark-memory/memory.db
-Environment=ARK_SCRATCH=/opt/ark-memory/scratch
+ExecStartPre=/bin/mkdir -p $ARK_DATA_DIR/scratch
+ExecStartPre=/bin/mount -o size=512M -t tmpfs tmpfs $ARK_DATA_DIR/scratch || true
+Environment=ARK_DB=$ARK_DATA_DIR/memory.db
+Environment=ARK_SCRATCH=$ARK_DATA_DIR/scratch
 ```
 - Index/reflect cron `02:00` with `ConditionPathExists=!/run/ark-memory/build.lock` + `ionice -c3 nice -n19` + `pgrep -f Runner.Listener || run`.
-- Nightly snapshot: `sqlite3 memory.db .dump | gzip > /var/backups/ark-memory/ark-memory-$(date).sql.gz` + `GET /export` md bundle.
+- Nightly snapshot: `sqlite3 memory.db .dump | gzip > $ARK_BACKUP_DIR/ark-memory-$(date).sql.gz` + `GET /export` md bundle.
 
 ## 7. HDD Tuning Rationale
 
@@ -111,7 +111,7 @@ Environment=ARK_SCRATCH=/opt/ark-memory/scratch
 
 ## 8. TDD & Testing Strategy - Efficient, Close to the Question
 
-**Principle:** Favor tests close to the answer, not E2E. Pyramid `70% unit, 20% integration (real SQLite temp file), 10% contract/E2E via API harness`. No heavy Docker/LLM in test hot path. All tests must run on `MacBook Air` without `memory-server` and finish `<10s` for unit suite.
+**Principle:** Favor tests close to the answer, not E2E. Pyramid `70% unit, 20% integration (real SQLite temp file), 10% contract/E2E via API harness`. No heavy Docker/LLM in test hot path. All tests must run on a laptop without the memory server and finish `<10s` for unit suite.
 
 **Stack:** `pytest + pytest-asyncio + httpx AsyncClient(app)` (in-process FastAPI, no network), `aiosqlite` against `tempfile.NamedTemporaryFile` with same pragmas, `factory_boy`/`faker` for memories, `hypothesis` for ranking invariants.
 
@@ -146,7 +146,7 @@ Environment=ARK_SCRATCH=/opt/ark-memory/scratch
 2. Implement minimal `app` + `sql` to pass.
 3. Add integration test with real `temp WAL` if behavior touches I/O/concurrency.
 4. `pytest --cov=ark_memory --cov-fail-under=80` gates per-PR, but `unit` must stay `<10s`; split `integration` with `pytest -m integration`.
-5. `pre-commit` `ruff + mypy --strict + pytest -q -m "not integration"` on every commit; nightly `pytest -m integration` on `memory-server`.
+5. `pre-commit` `ruff + mypy --strict + pytest -q -m "not integration"` on every commit; nightly `pytest -m integration` on the memory server.
 
 ## 9. Phases
 

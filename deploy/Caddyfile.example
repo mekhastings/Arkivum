@@ -1,5 +1,7 @@
-# Optional TLS front for memory-server - prefer Tailscale for LAN.
-# :8765 {
+# Optional TLS front for the memory server - prefer Tailscale for LAN.
+# Caddy expands {env.*} placeholders at parse time. Set DOMAIN to your public
+# hostname (e.g. DOMAIN=memory.example.org); upstream defaults to 127.0.0.1:8765.
+# {env.DOMAIN} {
 #   @api path /api/* /healthz /export /openapi.json
 #   handle @api {
 #     reverse_proxy 127.0.0.1:8765

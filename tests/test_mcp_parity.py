@@ -1,6 +1,6 @@
 """WP-P: direct-DB MCP recall parity with the proxy + stale tool-list removal.
 
-Pins that the direct-DB recall tool (memory-server / embedded mode, ARK_MEMORY_URL
+Pins that the direct-DB recall tool (memory server / embedded mode, ARK_MEMORY_URL
 unset) mirrors the proxy response semantics: every result row carries ``source``
 ("fts" on the BM25-only direct path, same membership vocabulary as app.py:1266-1271,
 source membership derivation) and the response carries top-level ``low_confidence``
@@ -61,7 +61,7 @@ async def _seed_direct_fixture(db_path: str):
 @pytest.fixture
 def direct_env(tmp_path, monkeypatch):
     """Force direct-DB mode: no proxy URL, and _use_http_proxy patched to None
-    (it defaults to the memory-server LAN proxy off-host regardless of ARK_DB)."""
+    (it defaults to the memory server LAN proxy off-host regardless of ARK_DB)."""
     db_path = str(tmp_path / "ark_mcp_parity.db")
     monkeypatch.setenv("ARK_DB", db_path)
     monkeypatch.delenv("ARK_MEMORY_URL", raising=False)

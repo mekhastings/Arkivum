@@ -1,14 +1,14 @@
 """Ark Memory MCP Server - usable by any agent (mixture of REST + MCP).
 
 Supports:
-- stdio: `python -m ark_memory.mcp --stdio` (or `uvx ark-memory` style) - talks to ARK_MEMORY_URL (default http://127.0.0.1:8765) via HTTP, so local agents share memory-server DB without opening file
+- stdio: `python -m ark_memory.mcp --stdio` (or `uvx ark-memory` style) - talks to ARK_MEMORY_URL (default http://127.0.0.1:8765) via HTTP, so agents share the memory server DB without opening the file
 - http: `python -m ark_memory.mcp --http --port 8766` - Streamable HTTP at /mcp
 - embedded: mounted in FastAPI at /mcp via app.py lifespan (direct DB, no hop)
 
 Tools (mixture of REST + graph):
 - remember/retain, recall, feedback, merge, graph_ego, reflect, status, boot
 
-All tools work via HTTP proxy if ARK_MEMORY_URL is set, else direct aiosqlite (for memory-server).
+All tools work via HTTP proxy if ARK_MEMORY_URL is set, else direct aiosqlite (on the server host).
 """
 from __future__ import annotations
 
@@ -34,11 +34,20 @@ def _sanitize_fts_query(q: str) -> str:
 # use local wrapper to allow override in tests
 def sanitize_fts_query(q: str) -> str:
     return _sanitize_fts_query(q)
-def get_db_path() -> str:
+def _resolve_db_file() -> str | None:
+    """Local DB file for direct mode: ARK_DB when set to a real path, else
+    ARK_DATA_DIR/memory.db (ARK_DATA_DIR defaults to ./data) when that file
+    exists. None -> no local DB file (proxy or ephemeral in-memory mode)."""
     raw = os.getenv("ARK_DB")
-    if not raw or raw == ":memory:":
-        return _SHARED_MEM_URI
-    return raw
+    if raw and raw != ":memory:":
+        return raw
+    local = os.path.join(os.getenv("ARK_DATA_DIR", "data"), "memory.db")
+    return local if os.path.exists(local) else None
+def get_db_path() -> str:
+    db_file = _resolve_db_file()
+    if db_file:
+        return db_file
+    return _SHARED_MEM_URI
 
 # MCP server (mcp>=2)
 try:
@@ -50,11 +59,16 @@ def _use_http_proxy() -> str | None:
     url = os.getenv("ARK_MEMORY_URL") or os.getenv("ARK_MEM_URL")
     if url:
         return url.rstrip("/")
-    # if we are NOT on memory-server (no /opt/ark-memory) and ARK_DB not set, default to memory-server LAN
-    # but on memory-server itself, use direct DB (faster, no hop)
-    if os.path.exists("/opt/ark-memory/memory.db"):
+    # Role detection (generic, no hardcoded server paths): direct DB mode when
+    # ARK_DIRECT=1 is set, or when a local DB file exists (ARK_DB, or
+    # ARK_DATA_DIR/memory.db -- ARK_DATA_DIR defaults to ./data). On the
+    # server host that is the fast no-hop path; everywhere else, proxy.
+    if (os.getenv("ARK_DIRECT") or "").strip().lower() in ("1", "true", "yes"):
         return None
-    # default proxy to live memory-server if reachable (mixture: remote agents auto-proxy)
+    if _resolve_db_file() is not None:
+        return None
+    # Default: proxy to the memory server (localhost default; override with
+    # ARK_MEMORY_URL / ARK_MEM_URL) so remote agents auto-proxy.
     return "http://127.0.0.1:8765"
 
 async def _http_get(path: str, params: dict | None = None):
@@ -84,7 +98,7 @@ def _http_headers():
         h["X-API-Key"] = k
     return h
 
-# direct DB helpers (memory-server)
+# direct DB helpers (server host / direct mode)
 def _recall_low_confidence(results: list) -> bool:
     """WP-P parity with the proxy recall (app.py:1281, low_confidence formula): true iff results are
     non-empty and EVERY row is ANN-only (source=="vector"). Mixed or BM25-only
@@ -138,7 +152,7 @@ def create_mcp_server() -> "MCPServer":
             mid = new_id()
             ts = now_ts()
             meta = json.dumps(metadata) if metadata else None
-            # Mirror server /api/retain invariants so direct-mode rows (memory-server)
+            # Mirror server /api/retain invariants so direct-mode rows (server host)
             # participate in exact-dedup and hybrid recall. Column/table guards
             # keep pre-migration DBs and raw-SCHEMA tests working.
             cur_cols = await db.execute("PRAGMA table_info(memories)")
@@ -244,7 +258,7 @@ def create_mcp_server() -> "MCPServer":
         if _use_http_proxy():
             out = await _http_post("/api/feedback", json_data={"memory_id": memory_id, "score": score})
             return json.dumps(out)
-        # direct DB (memory-server): busy_timeout-guarded single UPDATE, same clamp as server
+        # direct DB: busy_timeout-guarded single UPDATE, same clamp as server
         db = await _db_execute("")
         try:
             cur_c = await db.execute("PRAGMA table_info(memories)")
@@ -276,7 +290,7 @@ def create_mcp_server() -> "MCPServer":
         if _use_http_proxy():
             out = await _http_post("/api/merge", json_data={"old_id": old_id, "new_id": new_id})
             return json.dumps(out)
-        # direct DB (memory-server): same guards as POST /api/merge
+        # direct DB: same guards as POST /api/merge
         db = await _db_execute("")
         try:
             cur_cols = await db.execute("PRAGMA table_info(memories)")

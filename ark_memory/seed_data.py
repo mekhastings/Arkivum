@@ -47,7 +47,7 @@ SEED_DATA: List[Dict[str, Any]] = CORE_SEEDS + [
         "namespace": "session_context",
         "tier": Tier.episodic,
         "kind": "event",
-        "content": "User successfully deployed the first version of Arkivum to memory-server.",
+        "content": "User successfully deployed the first version of Arkivum to the memory server.",
         "importance": 0.6,
         "metadata": {"deployment_date": "2024-05-12"}
     },

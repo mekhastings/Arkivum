@@ -1,0 +1,404 @@
+<!-- WP-E fragment (tour v3): slides 9-12 (resilience, security, graph, summary).
+     v3: each section wraps ALL content in ONE engine-defined .canvas (16:9,
+     clipped); palette lifted to :root tokens; beat-tagged fade-out swaps keep
+     later beats uncluttered. Beat counts LOCKED (4/5/4/3) — none added.
+     Integrator pastes into the tour engine. Engine adds classes b1..bN to
+     each section as beats fire; elements carry data-beat + data-anim.
+     One visual actor per data-beat value; beat-tagged .beatline captions
+     ride the same beat numbers; summary composes WP-B contract primitives
+     (.twop/.tnote/.beatline — revealed via engine-generated rules + the
+     scoped reveal rules below). Zero external refs. -->
+<style>
+/* ---- WP4 shared base + primitives (scoped) ---- */
+/* v3: engine owns .slide display/padding/chrome and the .canvas box.
+   Each section wraps all content in ONE engine-defined .canvas; rules
+   below only style what lives inside it. */
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .canvas {
+  color: var(--text);
+  font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .c-body {
+  display: flex; flex-direction: column; gap: clamp(4px, 1.1vh, 11px);
+  width: 100%; height: 100%; margin: 0;
+  padding: clamp(10px, 2.5vw, 28px); box-sizing: border-box;
+}
+.c-kick { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: clamp(.6rem, 1.6vw, .78rem); color: var(--accent); letter-spacing: .08em; text-transform: uppercase; }
+.c-title { margin: 0; font-size: clamp(1.15rem, 3.4vw, 1.9rem); font-weight: 700; color: var(--text); }
+.c-copy { margin: 0; font-size: clamp(.78rem, 2vw, .98rem); line-height: 1.5; color: var(--working); max-width: 72ch; }
+.c-note { font-size: clamp(.58rem, 1.5vw, .72rem); color: var(--working); }
+.c-cite { margin-top: auto; padding-top: 8px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+  font-size: clamp(.55rem, 1.5vw, .72rem); color: var(--dim); }
+.c-chip { display: inline-block; padding: .28em .65em; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--panel); color: var(--text); font-size: clamp(.6rem, 1.7vw, .8rem);
+  white-space: nowrap; max-width: 100%; box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; }
+/* ---- beat primitives: initial states; finals keyed per slide below ---- */
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx {
+  opacity: 0; transform: translateY(16px);
+  transition: opacity .5s ease, transform .5s ease, stroke-dashoffset .7s ease-out;
+}
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx-l { transform: translateX(-28px); }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx-r { transform: translateX(28px); }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx-pop { transform: scale(.55); }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx-stamp { transform: scale(1.8) rotate(-5deg); }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .fx-draw { opacity: 1; transform: none; stroke-dasharray: 1; stroke-dashoffset: 1; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) svg .fx { transform-box: fill-box; transform-origin: center; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d1 { transition-delay: .12s; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d2 { transition-delay: .24s; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d3 { transition-delay: .36s; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d4 { transition-delay: .5s; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d5 { transition-delay: .66s; }
+.slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .d6 { transition-delay: .82s; }
+/* ---- slide 9 resilience: final states ---- */
+.slide[data-slide="resilience"].b1 [data-beat="1"] .fx,
+.slide[data-slide="resilience"].b2 [data-beat="2"] .fx,
+.slide[data-slide="resilience"].b3 [data-beat="3"] .fx,
+.slide[data-slide="resilience"].b4 [data-beat="4"] .fx { opacity: 1; transform: none; stroke-dashoffset: 0; }
+/* ---- slide 10 security: final states ---- */
+.slide[data-slide="security"].b1 [data-beat="1"] .fx,
+.slide[data-slide="security"].b2 [data-beat="2"] .fx,
+.slide[data-slide="security"].b3 [data-beat="3"] .fx,
+.slide[data-slide="security"].b4 [data-beat="4"] .fx,
+.slide[data-slide="security"].b5 [data-beat="5"] .fx { opacity: 1; transform: none; stroke-dashoffset: 0; }
+/* ---- slide 11 graph: final states ---- */
+.slide[data-slide="graph"].b1 [data-beat="1"] .fx,
+.slide[data-slide="graph"].b2 [data-beat="2"] .fx,
+.slide[data-slide="graph"].b3 [data-beat="3"] .fx,
+.slide[data-slide="graph"].b4 [data-beat="4"] .fx { opacity: 1; transform: none; stroke-dashoffset: 0; }
+/* ---- slide 12 summary: composed with .twop/.tnote/.beatline contract
+   primitives (WP-B) + engine-generated [data-beat] reveals — no .fx finals ---- */
+/* ---- slide 9 resilience: layout + motion ---- */
+.slide[data-slide="resilience"] .r-stage { position: relative; display: flex; flex-wrap: wrap;
+  align-items: center; gap: clamp(8px, 2vw, 22px); min-height: clamp(96px, 24vh, 170px); }
+.slide[data-slide="resilience"] .r-client { border-color: #f85149; color: #ffdcd9; display: inline-flex; align-items: center; gap: .5em; }
+.slide[data-slide="resilience"] .r-dot { width: .6em; height: .6em; border-radius: 50%; background: #f85149; box-shadow: 0 0 8px rgba(248,81,73,.8); }
+.slide[data-slide="resilience"] .r-wire { flex: 1 1 40px; height: 3px; border-radius: 3px; background: linear-gradient(90deg, #f85149, var(--accent)); transform-origin: left center; }
+.slide[data-slide="resilience"].b3 .r-wire { background: linear-gradient(90deg, var(--procedural), var(--accent)); }
+.slide[data-slide="resilience"] .r-spool { display: flex; flex-direction: column; gap: 6px; min-width: 150px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); padding: 10px 12px; }
+.slide[data-slide="resilience"] .r-spool-name { font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; font-size: clamp(.58rem, 1.6vw, .74rem); color: var(--working); }
+.slide[data-slide="resilience"] .r-bar { height: 12px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel2); overflow: hidden; }
+.slide[data-slide="resilience"] .r-fill { height: 100%; width: 0%; border-radius: 4px; background: linear-gradient(90deg, var(--core), #f85149); transition: width 1.1s cubic-bezier(.2,.7,.2,1); }
+.slide[data-slide="resilience"].b2 .r-fill { width: 88%; }
+.slide[data-slide="resilience"] .r-cap { font-size: clamp(.55rem, 1.5vw, .7rem); color: var(--core); font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="resilience"] .r-age { font-size: clamp(.52rem, 1.4vw, .66rem); color: var(--dim); }
+.slide[data-slide="resilience"] .r-row2 { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.slide[data-slide="resilience"] .r-fail { border-color: #f85149; color: #ff7b72; }
+.slide[data-slide="resilience"] .r-batch { border-color: var(--accent); color: var(--accent); font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="resilience"].b3 .r-dot { background: var(--procedural); box-shadow: 0 0 8px rgba(74,194,107,.8); }
+.slide[data-slide="resilience"] .lg-ok { border-color: var(--procedural); color: var(--procedural); }
+.slide[data-slide="resilience"] .lg-rej { border-color: var(--accent); color: var(--accent); }
+.slide[data-slide="resilience"] .lg-fail { border-color: #f85149; color: #ff7b72; }
+.slide[data-slide="resilience"] .beatline { font-size: .74rem; margin: .14em 0; max-width: none; }
+/* beat-tagged fade-out swaps (v3 fit): superseded transients fade to 0 on
+   later beats. section.slide prefix lifts specificity above the .fx and
+   beatline reveal rules — scoped to existing bN classes, no new beats. */
+section.slide[data-slide="resilience"].b3 [data-beat="1"] .r-client { opacity: 0; }
+section.slide[data-slide="resilience"].b3 [data-beat="2"] .r-fail { opacity: 0; }
+section.slide[data-slide="resilience"].b4 [data-beat="2"] .r-spool { opacity: 0; }
+section.slide[data-slide="resilience"].b2 .beatline[data-beat="1"],
+section.slide[data-slide="resilience"].b3 .beatline[data-beat="2"],
+section.slide[data-slide="resilience"].b4 .beatline[data-beat="3"] { opacity: 0; }
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="resilience"].b1 .beatline[data-beat="1"],
+section[data-slide="resilience"].b2 .beatline[data-beat="2"],
+section[data-slide="resilience"].b3 .beatline[data-beat="3"],
+section[data-slide="resilience"].b4 .beatline[data-beat="4"] { opacity: 1; }
+/* ---- slide 10 security: layout + motion ---- */
+.slide[data-slide="security"] .s-row { display: flex; flex-wrap: wrap; align-items: center; gap: clamp(8px, 2vw, 18px); }
+.slide[data-slide="security"] .s-col { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; }
+.slide[data-slide="security"] .s-raw { border-color: #f85149; color: #ff7b72; font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="security"] .s-funnel { width: clamp(72px, 14vw, 112px); height: auto; flex-shrink: 0; }
+.slide[data-slide="security"] .s-funnel-shape { fill: rgba(121,192,255,.09); stroke: var(--accent); }
+.slide[data-slide="security"] .s-funnel-cap { fill: var(--working); }
+.slide[data-slide="security"] .s-tok { border-color: var(--procedural); color: var(--procedural); font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="security"] .s-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.slide[data-slide="security"] .s-ep { font-family: ui-monospace, Consolas, monospace; font-size: clamp(.55rem, 1.5vw, .72rem); }
+.slide[data-slide="security"] .s-key { border-color: var(--core); color: var(--core); font-weight: 700; }
+.slide[data-slide="security"] .s-cap { font-family: ui-monospace, Consolas, monospace; font-weight: 800;
+  font-size: clamp(1.2rem, 4.5vw, 2rem); color: var(--accent); border: 2px solid var(--accent); border-radius: 10px; padding: .12em .5em; }
+.slide[data-slide="security"] .s-banner { display: inline-block; border: 2px solid var(--procedural); color: var(--procedural);
+  border-radius: 8px; padding: .4em .8em; font-weight: 700; font-size: clamp(.72rem, 2.2vw, 1rem); }
+.slide[data-slide="security"] .beatline { font-size: .74rem; margin: .14em 0; max-width: none; }
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="security"].b1 .beatline[data-beat="1"],
+section[data-slide="security"].b2 .beatline[data-beat="2"],
+section[data-slide="security"].b3 .beatline[data-beat="3"],
+section[data-slide="security"].b4 .beatline[data-beat="4"] { opacity: 1; }
+/* ---- slide 11 graph: layout + motion ---- */
+.slide[data-slide="graph"] .g-stage { flex: 1 1 auto; min-height: 0; width: 100%;
+  display: flex; align-items: center; justify-content: center; }
+.slide[data-slide="graph"] .g-svg { width: 100%; height: 100%; max-width: 100%; display: block; }
+.slide[data-slide="graph"] .g-edge { stroke: var(--line); stroke-width: 1.5; }
+.slide[data-slide="graph"] .g-edge2 { stroke: var(--accent); stroke-opacity: .55; stroke-width: 1.2; }
+.slide[data-slide="graph"] .g-n1 { fill: var(--accent); }
+.slide[data-slide="graph"] .g-n2 { fill: var(--learned); }
+.slide[data-slide="graph"] .g-c { fill: var(--core); }
+.slide[data-slide="graph"] .g-lbl { fill: var(--text); font-size: 13px; font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="graph"] .g-note { fill: var(--working); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="graph"] .g-ring { fill: none; stroke: var(--core); stroke-opacity: .45; stroke-width: 1.5; }
+.slide[data-slide="graph"] .g-focus { fill: none; stroke: var(--core); stroke-width: 2; stroke-dasharray: 4 4;
+  opacity: 0; transition: opacity .5s ease .3s; }
+.slide[data-slide="graph"].b4 .g-focus { opacity: 1; }
+.slide[data-slide="graph"] .g-far { fill: var(--line); opacity: 0; transition: opacity .5s ease; }
+.slide[data-slide="graph"].b2 .g-far { opacity: .5; }
+.slide[data-slide="graph"].b3 .g-far { opacity: .14; }
+.slide[data-slide="graph"] .g-hud { opacity: 0; transition: opacity .4s ease; }
+.slide[data-slide="graph"].b2 .g-hud { opacity: 1; }
+.slide[data-slide="graph"] .g-hud rect { fill: var(--panel); stroke: var(--line); }
+.slide[data-slide="graph"] .g-tape { transition: transform .9s steps(2, end); }
+.slide[data-slide="graph"].b2 .g-tape { transform: translateY(-32px); }
+.slide[data-slide="graph"] .g-world { transition: transform .8s cubic-bezier(.3,.7,.3,1); }
+.slide[data-slide="graph"].b4 .g-world { transform: translate(-88px, 0); }
+.slide[data-slide="graph"] .g-chip { fill: var(--panel); stroke: var(--core); stroke-width: 1.5; }
+.slide[data-slide="graph"] .g-chip-t { fill: var(--core); font-size: 13px; font-weight: 700; font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="graph"] .beatline { font-size: .74rem; margin: .14em 0; max-width: none; }
+/* beat-tagged fade-out swap (v3 fit): beat 3's transient "80-node" ring
+   yields to beat 4's focus ring + re-center; scoped to existing bN classes. */
+section.slide[data-slide="graph"].b4 [data-beat="3"] .g-ring { opacity: 0; }
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="graph"].b1 .beatline[data-beat="1"],
+section[data-slide="graph"].b2 .beatline[data-beat="2"],
+section[data-slide="graph"].b3 .beatline[data-beat="3"],
+section[data-slide="graph"].b4 .beatline[data-beat="4"] { opacity: 1; }
+/* ---- slide 12 summary: two-panel callback (.twop contract, WP-B) ---- */
+.slide[data-slide="summary"] .twop { max-width: 860px; margin-inline: auto; }
+.slide[data-slide="summary"] .twop-panel p {
+  margin: .35em 0; font-size: clamp(12px, 1.8vw, 15px); line-height: 1.5; color: var(--text);
+}
+.slide[data-slide="summary"] .twop-panel .who {
+  font-family: ui-monospace, Consolas, monospace; font-size: clamp(10px, 1.5vw, 12px);
+  color: var(--working); letter-spacing: .04em; margin-bottom: .5em;
+}
+.slide[data-slide="summary"] .twop-panel .tnote { margin-top: .6em; }
+.slide[data-slide="summary"] .s-saved { border-color: var(--procedural); color: var(--procedural); font-family: ui-monospace, Consolas, monospace; }
+.slide[data-slide="summary"] .beatline { font-size: .74rem; margin: .14em 0; max-width: none; }
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="summary"].b1 .beatline[data-beat="1"],
+section[data-slide="summary"].b2 .beatline[data-beat="2"],
+section[data-slide="summary"].b3 .beatline[data-beat="3"] { opacity: 1; }
+/* ---- mobile (<=700px): local --aspect redefinition per slide. The engine
+   .canvas reads --aspect, so the box stays horizontal (3/2) and never
+   scrolls; content compression keeps the shorter box uncluttered. ---- */
+@media (max-width:700px){
+  .slide[data-slide="resilience"] .canvas{--aspect:3/2}
+  .slide[data-slide="security"] .canvas{--aspect:3/2}
+  .slide[data-slide="graph"] .canvas{--aspect:3/2}
+  .slide[data-slide="summary"] .canvas{--aspect:3/2}
+  .slide[data-slide="resilience"] .r-stage{min-height:64px}
+  .slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .c-body{gap:4px;padding:10px}
+  .slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .beatline{font-size:.66rem;margin:.08em 0}
+  .slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .c-note,
+  .slide:is([data-slide="resilience"],[data-slide="security"],[data-slide="graph"],[data-slide="summary"]) .c-cite{display:none}
+}
+</style>
+<section class="slide" data-slide="resilience">
+  <div class="canvas">
+  <div class="c-body">
+    <span class="c-kick">09 · resilience</span>
+    <h2 class="c-title">The laptop dies on the train home.</h2>
+    <div class="r-stage">
+      <div data-beat="1" data-anim="fly-in">
+        <span class="c-chip r-client fx fx-l"><span class="r-dot" aria-hidden="true"></span>agent · offline</span>
+      </div>
+      <div class="r-row2" data-beat="2" data-anim="grow">
+        <span class="r-wire fx d1" aria-hidden="true"></span>
+        <span class="c-chip r-fail fx fx-l d1">correction ✗ · not sent</span>
+        <div class="r-spool fx d2">
+          <span class="r-spool-name">~/.ark/spool.jsonl</span>
+          <div class="r-bar"><div class="r-fill"></div></div>
+          <div class="r-row2">
+            <span class="r-cap">500 cap</span>
+            <span class="r-age">oldest silently age out · merge-on-rewrite</span>
+          </div>
+        </div>
+      </div>
+    </div>
+      <div class="r-row2" data-beat="3" data-anim="sweep">
+        <span class="c-chip lg-ok fx d1">connected ✓</span>
+        <span class="c-chip r-batch fx fx-r d2">retain_batch ×100</span>
+        <span class="c-chip r-batch fx fx-r d3">retain_batch ×100</span>
+      </div>
+      <div class="r-row2" data-beat="4" data-anim="stamp">
+        <span class="c-chip lg-ok fx fx-stamp d1">ok ✓</span>
+        <span class="c-chip lg-rej fx fx-stamp d2">rejected · 422 — never spooled</span>
+        <span class="c-chip lg-fail fx fx-stamp d3">fail · retry ↻</span>
+        <span class="c-note fx d4">batch-wide 403 → chunk dropped, degraded mark</span>
+      </div>
+    <p class="beatline" data-beat="1">Friday evening, on the train home, the network drops — one correction made after Tuesday's fix still has to reach the server.</p>
+    <p class="beatline" data-beat="2">The write fails while offline, so it spools to the laptop instead — capped at 500, oldest silently age out.</p>
+    <p class="beatline" data-beat="3">Back on the network, the queue drains in batches of 100 — the correction finally reaches the server.</p>
+    <p class="beatline" data-beat="4">Rejected writes (422) are never spooled, so a bad note can't poison the queue; anything that fails retries.</p>
+    <p class="c-cite">ark_memory/hook.py:155,176 (_SPOOL_MAX=500) · hook.py:216,286-288 (_BATCH_MAX=100) · hook.py:204-208,412-415 (422 never spooled) · docs/record_schema.md:209-213</p>
+  </div>
+  </div>
+</section>
+<section class="slide" data-slide="security">
+  <div class="canvas">
+  <div class="c-body">
+    <span class="c-kick">10 · security</span>
+    <h2 class="c-title">A notebook the whole team writes in is a risk.</h2>
+    <div class="s-row" data-beat="1" data-anim="fly-in">
+      <div class="s-col">
+        <span class="c-chip s-raw fx fx-l d1">-----BEGIN …PRIVATE KEY-----</span>
+        <span class="c-chip s-raw fx fx-l d2">AKIA…4LPQ…</span>
+        <span class="c-chip s-raw fx fx-l d3">sk-…9xT2…</span>
+      </div>
+      <svg class="s-funnel fx d2" viewBox="0 0 200 190" aria-hidden="true">
+        <path class="s-funnel-shape" d="M10 22 L126 82 L126 108 L10 168 Z" stroke-width="2" stroke-linejoin="round"/>
+        <text class="s-funnel-cap" x="68" y="186" font-size="10.5" text-anchor="middle" font-family="ui-monospace, Consolas, monospace">redaction screen</text>
+      </svg>
+    </div>
+    <div class="s-row" data-beat="2" data-anim="fade">
+      <span class="c-note fx">▼ exits as tokens</span>
+      <div class="s-col">
+        <span class="c-chip s-tok fx d1">[REDACTED:PEM_KEY]</span>
+        <span class="c-chip s-tok fx d2">[REDACTED:AWS_ACCESS_KEY]</span>
+        <span class="c-chip s-tok fx d3">[REDACTED:API_KEY]</span>
+      </div>
+    </div>
+    <div class="s-row" data-beat="3" data-anim="stamp">
+      <div class="s-strip">
+        <span class="c-chip s-ep fx d1">/api/retain</span>
+        <span class="c-chip s-ep fx d1">/api/recall</span>
+        <span class="c-chip s-ep fx d2">/api/boot</span>
+        <span class="c-chip s-ep fx d2">/api/graph</span>
+        <span class="c-chip s-ep fx d3">/api/feedback</span>
+        <span class="c-chip s-ep fx d3">/api/admin</span>
+      </div>
+      <span class="c-chip s-key fx fx-stamp d4">ARK_API_KEY → every /api/*</span>
+    </div>
+    <div class="s-row" data-beat="4" data-anim="grow">
+      <span class="s-cap fx fx-pop">10 × 280</span>
+      <span class="c-note fx d2">hook injects ≤ 10 memories · ≤ 280 chars each</span>
+    </div>
+    <div data-beat="5" data-anim="stamp">
+      <span class="s-banner fx fx-stamp">screen, never reject — rejecting secrets would poison-loop the spool</span>
+    </div>
+    <p class="beatline" data-beat="1">The whole team writes in this notebook, and notes carry secrets — so every write passes the redaction screen before anything is stored.</p>
+    <p class="beatline" data-beat="2">The screen swaps raw secrets for <span class="mono">[REDACTED:TYPE]</span> tokens — six built-in patterns, so the note survives minus the secret.</p>
+    <p class="beatline" data-beat="3">One API key gates every endpoint — the shared notebook has a single front door, and it checks credentials.</p>
+    <p class="beatline" data-beat="4">The snippet your agents paste into the prompt is capped at 10 × 280 characters, so a flooded notebook can't drown your agent.</p>
+    <p class="c-cite">ark_memory/redaction.py:30-32,46-56 · ark_memory/app.py:898-902 · docs/record_schema.md:225-233</p>
+  </div>
+  </div>
+</section>
+<section class="slide" data-slide="graph">
+  <div class="canvas">
+  <div class="c-body">
+    <span class="c-kick">11 · graph</span>
+    <h2 class="c-title">"What else does this touch?"</h2>
+    <div class="g-stage">
+      <svg class="g-svg" viewBox="0 0 640 360" role="img" aria-label="Note graph: the view follows links outward from one note, up to 80 linked nodes, never a full dump">
+        <defs>
+          <clipPath id="gwin"><rect x="18" y="18" width="70" height="20" rx="4"/></clipPath>
+        </defs>
+        <g class="g-hud">
+          <rect x="18" y="18" width="70" height="20" rx="4"/>
+          <g clip-path="url(#gwin)"><g class="g-tape">
+            <text class="g-lbl" x="24" y="33">1</text>
+            <text class="g-lbl" x="24" y="49">7</text>
+            <text class="g-lbl" x="24" y="65">19</text>
+          </g></g>
+          <text class="g-note" x="94" y="33">nodes · edges 18</text>
+        </g>
+        <g class="g-world">
+          <g data-beat="1" data-anim="grow">
+            <circle class="g-c fx fx-pop" cx="320" cy="180" r="15"/>
+            <text class="g-lbl fx d1" x="320" y="206" text-anchor="middle">coding:fastapi</text>
+          </g>
+          <g data-beat="2" data-anim="draw">
+            <line class="g-edge fx fx-draw d1" pathLength="1" x1="320" y1="180" x2="408" y2="180"/>
+            <line class="g-edge fx fx-draw d1" pathLength="1" x1="320" y1="180" x2="364" y2="256"/>
+            <line class="g-edge fx fx-draw d2" pathLength="1" x1="320" y1="180" x2="276" y2="256"/>
+            <line class="g-edge fx fx-draw d2" pathLength="1" x1="320" y1="180" x2="232" y2="180"/>
+            <line class="g-edge fx fx-draw d3" pathLength="1" x1="320" y1="180" x2="276" y2="104"/>
+            <line class="g-edge fx fx-draw d3" pathLength="1" x1="320" y1="180" x2="364" y2="104"/>
+            <line class="g-edge2 fx fx-draw d3" pathLength="1" x1="408" y1="180" x2="459" y2="100"/>
+            <line class="g-edge2 fx fx-draw d3" pathLength="1" x1="408" y1="180" x2="459" y2="260"/>
+            <line class="g-edge2 fx fx-draw d4" pathLength="1" x1="364" y1="256" x2="459" y2="260"/>
+            <line class="g-edge2 fx fx-draw d4" pathLength="1" x1="364" y1="256" x2="320" y2="340"/>
+            <line class="g-edge2 fx fx-draw d4" pathLength="1" x1="276" y1="256" x2="320" y2="340"/>
+            <line class="g-edge2 fx fx-draw d5" pathLength="1" x1="276" y1="256" x2="181" y2="260"/>
+            <line class="g-edge2 fx fx-draw d5" pathLength="1" x1="232" y1="180" x2="181" y2="260"/>
+            <line class="g-edge2 fx fx-draw d5" pathLength="1" x1="232" y1="180" x2="181" y2="100"/>
+            <line class="g-edge2 fx fx-draw d6" pathLength="1" x1="276" y1="104" x2="181" y2="100"/>
+            <line class="g-edge2 fx fx-draw d6" pathLength="1" x1="276" y1="104" x2="320" y2="20"/>
+            <line class="g-edge2 fx fx-draw d6" pathLength="1" x1="364" y1="104" x2="320" y2="20"/>
+            <line class="g-edge2 fx fx-draw d6" pathLength="1" x1="364" y1="104" x2="459" y2="100"/>
+            <circle class="g-n1 fx fx-pop d4" cx="408" cy="180" r="9"/>
+            <circle class="g-n1 fx fx-pop d4" cx="364" cy="256" r="9"/>
+            <circle class="g-n1 fx fx-pop d5" cx="276" cy="256" r="9"/>
+            <circle class="g-n1 fx fx-pop d5" cx="232" cy="180" r="9"/>
+            <circle class="g-n1 fx fx-pop d6" cx="276" cy="104" r="9"/>
+            <circle class="g-n1 fx fx-pop d6" cx="364" cy="104" r="9"/>
+            <circle class="g-n2 fx fx-pop d5" cx="480" cy="180" r="6"/>
+            <circle class="g-n2 fx fx-pop d5" cx="459" cy="260" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="400" cy="319" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="320" cy="340" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="240" cy="319" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="181" cy="260" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="160" cy="180" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="181" cy="100" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="240" cy="41" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="320" cy="20" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="400" cy="41" r="6"/>
+            <circle class="g-n2 fx fx-pop d6" cx="459" cy="100" r="6"/>
+            <circle class="g-far" cx="512" cy="250" r="5"/>
+            <circle class="g-far" cx="127" cy="250" r="5"/>
+            <circle class="g-far" cx="127" cy="110" r="5"/>
+            <circle class="g-far" cx="512" cy="110" r="5"/>
+          </g>
+          <g data-beat="4" data-anim="morph">
+            <circle class="g-focus fx" cx="408" cy="180" r="24"/>
+            <text class="g-note fx d1" x="408" y="150" text-anchor="middle">re-centered</text>
+          </g>
+        </g>
+        <g data-beat="3" data-anim="stamp">
+          <circle class="g-ring fx fx-draw" pathLength="1" cx="320" cy="180" r="176"/>
+          <rect class="g-chip fx fx-stamp d1" x="64" y="158" width="86" height="26" rx="13"/>
+          <text class="g-chip-t fx fx-stamp d1" x="107" y="176" text-anchor="middle">up to 80</text>
+          <text class="g-note fx d2" x="20" y="332">follows links outward —</text>
+          <text class="g-note fx d3" x="20" y="350">never a full dump</text>
+        </g>
+      </svg>
+    </div>
+    <p class="beatline" data-beat="1">Pick one note and the view centers on it — that's the note you're asking about.</p>
+    <p class="beatline" data-beat="2">It follows links outward: mentions and tags become linked nodes around the center.</p>
+    <p class="beatline" data-beat="3">The walk stops at up to 80 linked nodes — never a full dump.</p>
+    <p class="beatline" data-beat="4">Click any node to re-center the view — the walk starts again from wherever you point.</p>
+    <p class="c-cite">ark_memory/app.py:1626-1630 (graph_ego endpoint; hops clamped, limit default 80) · app.py:1664-1692 (windowed walk, LIMIT applied)</p>
+  </div>
+  </div>
+</section>
+<section class="slide" data-slide="summary">
+  <div class="canvas">
+  <div class="c-body">
+    <span class="c-kick">12 · summary</span>
+    <h2 class="c-title">Wednesday never had to repeat Tuesday.</h2>
+    <div class="twop" data-beat="1" data-anim="fade">
+      <div class="twop-panel is-before" data-label="Tuesday">
+        <p class="who">tuesday — you + your agent</p>
+        <p>You fixed the deploy together, and the fix went into the shared notebook.</p>
+        <span class="c-chip s-saved">fix saved ✓</span>
+      </div>
+      <span class="twop-arrow" data-beat="2" data-anim="fade" aria-hidden="true">→</span>
+      <div class="twop-panel is-after" data-label="Wednesday">
+        <p class="who">wednesday — new session, same question</p>
+        <p>"How do we deploy?"</p>
+        <div class="tnote is-glow" data-beat="2" data-anim="fade">
+          <div class="tnote-body">deploy fix: restart the api after the config change</div>
+          <div class="tnote-meta">tuesday 6:04 pm · coding:fastapi</div>
+        </div>
+      </div>
+    </div>
+    <p class="beatline" data-beat="1">Tuesday: you and your agent fixed the deploy — and saved the fix where every agent can find it.</p>
+    <p class="beatline" data-beat="2">Wednesday: a new session asks the same question — and this time the Tuesday note surfaces instead of a wrong re-derivation.</p>
+    <p class="beatline" data-beat="3">A fix saved once works everywhere, every time — that's what the shared notebook buys you.</p>
+    <p class="beatline" data-beat="3">Wednesday never had to repeat Tuesday.</p>
+    <p class="c-cite">callback: slides 2 + 6 · recall: ark_memory/app.py:1177-1209 · hook.py:485-518 (client-side, before the agent answers)</p>
+  </div>
+  </div>
+</section>

@@ -1,6 +1,6 @@
 """Nightly cron maintenance (plan Phase 3 item 2).
 
-Run from cron on the server (memory-server), e.g.:
+Run from cron on the memory server, e.g. (INSTALL_DIR = deploy dir, e.g. /opt/ark-memory):
     15 3 * * * /usr/bin/python3 /opt/ark-memory/scripts/nightly_maintenance.py
 
 Tasks:
@@ -26,6 +26,7 @@ import sys
 import time
 import urllib.request
 
+# ARK_DB must point at the real DB (default assumes INSTALL_DIR=/opt/ark-memory).
 DB_PATH = os.getenv("ARK_DB", "/opt/ark-memory/memory.db")
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

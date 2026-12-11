@@ -1,6 +1,6 @@
 #!/bin/sh
-# One-liner for any agent machine (MacBook Air, WSL, memory-server)
-# All share same memory-server WAL at http://127.0.0.1:8765
+# One-liner for any agent machine (laptop, WSL, the memory server itself)
+# All share the same memory-server WAL (default below; set ARK_MEMORY_URL for remote)
 set -e
 URL="${ARK_MEMORY_URL:-http://127.0.0.1:8765}"
 echo "Installing Ark Memory hook -> $URL"

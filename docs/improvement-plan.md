@@ -15,14 +15,14 @@
 - **M-1**: Import placement clarified -- `import asyncio` after line 10, `import logging` after line 6 in app.py.
 - **M-2**: TOCTOU race condition fixed in reflect_worker.py via `AND status='pending'` in UPDATE and rowcount re-check.
 - **M-3**: Magic number `3` replaced with `errno.ESRCH` in `_pid_alive()`.
-- **M-4**: Cron configuration clarified -- version-controlled script vs one-time deployment step on memory-server only.
+- **M-4**: Cron configuration clarified -- version-controlled script vs one-time deployment step on the memory server only.
 - **M-5**: Test fixture `reflect_db` now includes production index `idx_reflect_status`.
 - **M-6**: GET `/api/reflect/{rid}` preserves all original columns (additive fields only) for backward compatibility.
 
 ## Current Architecture Overview:
 
 The system is a shared lightweight memory architecture that enables multiple AI agents to access the same persistent knowledge base using SQLite with WAL mode for concurrency. It features:
-- Single writer (memory-server) and many readers via WAL
+- Single writer (the memory server) and many readers via WAL
 - Tiered data organization across working/episodic/learned/core/procedural layers
     - Working: temporary memories expiring after TTL values
     - Episodic/Learned: persistent knowledge patterns, decisions from agent interactions.
@@ -45,13 +45,13 @@ The system is a shared lightweight memory architecture that enables multiple AI 
 
 ```powershell
 # Step 1: Verify exactly which files import logic.py (should be only two)
-Select-String -Path "D:\dev-workstation\Arkivum\*.py" -Pattern 'ark_memory\.logic' | Select-Object Path, LineNumber
+Select-String -Path "<REPO_PATH>\*.py" -Pattern 'ark_memory\.logic' | Select-Object Path, LineNumber
 # Expected output: init_test_db.py:7, tests/shadow_mode_sim.py:13
 
 # Step 2: Update imports using regex-based replacement (robust against whitespace/line changes)
 python -c "
 import re
-for path in [r'D:\\dev-workstation\\Arkivum\\init_test_db.py', r'D:\\dev-workstation\\Arkivum\\tests\\shadow_mode_sim.py']:
+for path in [r'<REPO_PATH>\init_test_db.py', r'<REPO_PATH>\tests\shadow_mode_sim.py']:
     with open(path) as f: content = f.read()
     new_content = re.sub(
         r'from ark_memory\.logic import promote_episodic_to_learned',
@@ -517,7 +517,7 @@ All new fields are additive only; existing fields retain their exact names and t
 
 #### 5. Cron Configuration
 
-Two separate mechanisms (deploy on memory-server Linux build server only):
+Two separate mechanisms (deploy on the memory server, Linux only):
 
 **A. Nightly TTL cleanup + FTS optimize** — version-controlled in `deploy/cron-nightly.sh`:
 ```bash
@@ -526,13 +526,13 @@ sqlite3 /opt/ark-memory/memory.db "DELETE FROM memories WHERE ttl_seconds IS NOT
 sqlite3 /opt/ark-memory/memory.db "PRAGMA fts5_optimize(memories_fts);" || true
 ```
 
-**B. Reflect worker every 15 minutes** — one-time deployment step on memory-server:
+**B. Reflect worker every 15 minutes** — one-time deployment step on the memory server:
 ```bash
-# Run this ONCE on memory-server (not committed to version control):
+# Run this ONCE on the memory server (not committed to version control):
 echo '*/15 * * * * /usr/bin/ionice -c3 python3 /opt/ark-memory/reflect_worker.py >> /var/log/ark-reflect.log 2>&1' | sudo tee -a /etc/crontab
 ```
 
-Note: `ionice` is Linux-only; the host machine is Windows but memory-server is Linux, so this works in production. For local Windows development testing, run `python reflect_worker.py` manually without `ionice`.
+Note: `ionice` is Linux-only; the dev machine is Windows but the memory server is Linux, so this works in production. For local Windows development testing, run `python reflect_worker.py` manually without `ionice`.
 
 **Verification:** Integration testing via mocked Ollama responses using `unittest.mock.patch('requests.post')`. Verify dead-letter table captures permanently failed jobs (e.g., invalid JSON response). Test retry logic with simulated network timeouts. Confirm atomic claim prevents duplicate processing when two cron instances overlap. Test stale lock recovery after simulated crash. Add test fixture in `tests/conftest.py`:
 
@@ -685,9 +685,9 @@ Follow existing flexbox layout with `flex-wrap:wrap` responsive pattern. Breakpo
 
 These improvements will enhance operational visibility, knowledge synthesis capabilities while maintaining backward compatibility. All new endpoints follow existing API conventions and auth guards. No breaking changes to `/api/retain`, `/api/recall`, or `/api/graph_ego`. Existing test suite (`tests/test_contract.py`) must pass unchanged as regression gate.
 
-Deployment to memory-server requires:
+Deployment to the memory server requires:
 1. rsync of `reflect_worker.py` to `/opt/ark-memory/` (standalone script)
 2. rsync of `schema_migration.py` with the Python package
-3. `pip install requests>=2.31` on memory-server before cron activation (alternatively, replace `requests.post()` in reflect_worker.py with stdlib `urllib.request.urlopen()` — no third-party dep needed for a single HTTP call)
+3. `pip install requests>=2.31` on the memory server before cron activation (alternatively, replace `requests.post()` in reflect_worker.py with stdlib `urllib.request.urlopen()` — no third-party dep needed for a single HTTP call)
 4. Add `"requests>=2.31"` to `[project].dependencies` in `pyproject.toml`
 5. Verify systemd service restarts cleanly after lifespan() changes

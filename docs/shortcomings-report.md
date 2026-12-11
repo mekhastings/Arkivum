@@ -79,7 +79,7 @@ At session start, `--boot` mode fetches the 10 most recent memories by `created_
 
 ### Why it's bad
 
-Recent memories include file paths, setup commands, git operations, and other operational noise that the filter catches only partially. The `_clean_content()` function strips Windows paths and SHA hashes but leaves behind context like `"SETUP_memory-server.md"` or `"deploy/ark-memory.service"` which still consume system prompt tokens without providing useful information.
+Recent memories include file paths, setup commands, git operations, and other operational noise that the filter catches only partially. The `_clean_content()` function strips Windows paths and SHA hashes but leaves behind context like `"SETUP.md"` or `"deploy/ark-memory.service"` which still consume system prompt tokens without providing useful information.
 
 The 10-item fetch is also wasteful — most get filtered out, meaning the hook does work (HTTP round-trip, JSON parsing) for results it then discards.
 
@@ -165,11 +165,11 @@ Minimal for typical usage patterns. Only noticeable after large batch operations
 
 ### What it is
 
-All writes go through one FastAPI instance on memory-server via REST API (`/api/retain`). The WAL mode handles concurrent reads well, but writes are serialized through a single process. If that service goes down or becomes unresponsive, no agent can save new memories.
+All writes go through one FastAPI instance on the memory server via REST API (`/api/retain`). The WAL mode handles concurrent reads well, but writes are serialized through a single process. If that service goes down or becomes unresponsive, no agent can save new memories.
 
 ### Why it's bad
 
-There's no fallback writer, no local caching for offline scenarios, and no write queue for when the server is temporarily unavailable. Agents operating without network access to memory-server have zero memory persistence — they can read from cached context but cannot contribute back.
+There's no fallback writer, no local caching for offline scenarios, and no write queue for when the server is temporarily unavailable. Agents operating without network access to the memory server have zero memory persistence — they can read from cached context but cannot contribute back.
 
 ### Impact on agentic loops
 

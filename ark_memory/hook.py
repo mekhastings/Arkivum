@@ -1,18 +1,18 @@
-"""Universal pre-prompt hook - all agents share same memory-server WAL.
+"""Universal pre-prompt hook - all agents share one memory server WAL.
 
 Replicable: single file, no agent-specific code. Any agent just sets
-ARK_MEMORY_URL=http://127.0.0.1:8765 and calls:
+ARK_MEMORY_URL (default http://127.0.0.1:8765) and calls:
 
   python -m ark_memory.hook --prompt "user question" --namespace world --limit 5
 
 Or as opencode hook: command ["python","-m","ark_memory.hook","--prompt","{prompt}"]
-The hook does targeted BM25 recall (AND) via HTTP to memory-server and prints:
+The hook does targeted BM25 recall (AND) via HTTP to the memory server and prints:
 
   Relevant memories (world):
   - [core] world: content ...
 
-All agents on 192.168.68.x share same DB at /opt/ark-memory/memory.db
-via 127.0.0.1:8765 (single writer, many readers, WAL).
+All agents share the same DB on the memory server (single writer,
+many readers, WAL); point ARK_MEMORY_URL at it (default localhost).
 """
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ def _retryable(exc) -> bool:
 
 
 def recall(q: str, namespace: Optional[str] = None, tier: Optional[str] = None, limit: int = 10) -> list:
-    """Targeted recall via memory-server REST - shared memory."""
+    """Targeted recall via the memory server REST API - shared memory."""
     global _retry_spent
     if not q or not q.strip():
         return []
@@ -477,8 +477,10 @@ def _clean_content(s: str) -> str:
     s = _re.sub(r"SHA256:[^\s]*", "", s)
     s = _re.sub(r"ssh-ed25519\s+\S+", "", s)
     s = _re.sub(r"\s+", " ", s).strip()
-    # remove SETUP noise
-    s = s.replace("SETUP_memory-server.md", "").replace("deploy/ark-memory.service", "").strip()
+    # remove SETUP noise: legacy setup-doc filenames (generic SETUP_*.md
+    # pattern -- stays correct after host renames) + deploy unit reference
+    s = _re.sub(r"SETUP_[A-Za-z0-9_.-]*\.md", "", s)
+    s = s.replace("deploy/ark-memory.service", "").strip()
     return s[:280]
 
 
@@ -605,7 +607,7 @@ def _detect_project() -> str | None:
     # fallback to cwd basename (project dir) if not generic
     try:
         base = _slugify(os.path.basename(os.getcwd()))
-        if base and base not in {"home", "service-user", "src", "repo", "projects", "work", "code", "tmp", "ark", "ark-memory"}:
+        if base and base not in {"home", "src", "repo", "projects", "work", "code", "tmp", "ark", "ark-memory"}:
             return base
     except Exception:
         pass
@@ -673,7 +675,7 @@ def inject_for_prompt(prompt: str, namespaces: list[str] | None = None, limit_pe
 
 
 def main():
-    p = argparse.ArgumentParser(description="Ark Memory hook - auto-recall for any agent, all share memory-server")
+    p = argparse.ArgumentParser(description="Ark Memory hook - auto-recall for any agent; all share one memory server (ARK_MEMORY_URL)")
     p.add_argument("--prompt", required=False, default="", help="user prompt to recall for")
     p.add_argument("--namespace", default=None, help="force namespace, else auto world+coding")
     p.add_argument("--limit", type=int, default=10, help="per-namespace limit (clean, filtered, cap 10)")

@@ -1,0 +1,385 @@
+<!-- WP3 fragment — slides 5-8: lifecycle, recall, dupes, tombstone.
+     Beats fire via engine adding .b1..bN on the section; CSS below is scoped
+     per slide. No IDs, no external resources, CSS transitions only. -->
+<style>
+/* ---------- shared scaffold (slides-b only) — v3 canvas contract ----------
+   Each section wraps ALL content in ONE engine-defined .canvas (16:9 box,
+   clipped). .b-wrap fills it via absolute inset; internal layout is per-slide.
+   Obsolete v1/v2 hacks removed: 100svh section pinning, per-slide section
+   background/overflow, .b-wrap max-height clamp, .b-stage aspect-ratio pin. */
+.b-wrap{position:absolute;inset:0;display:flex;flex-direction:column;gap:clamp(4px,1.2vh,12px);padding:clamp(6px,1.4vh,14px) clamp(8px,1.8vw,20px)}
+.b-title{margin:0;font-size:clamp(15px,2.8vw,24px);font-weight:650;letter-spacing:.01em;color:var(--text)}
+.b-caps{display:grid;flex:none;min-width:0} /* caption slot: beatlines overlap in one grid cell; older ones fade out via bN swaps */
+.b-caps>*{grid-area:1/1}
+.b-foot{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--dim);word-break:break-word}
+.b-stage{position:relative;flex:1 1 auto;min-height:0}
+.b-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+
+/* ================= SLIDE 5 — lifecycle ================= */
+.slide[data-slide="lifecycle"] .b-title{opacity:0;transform:translateY(-8px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="lifecycle"].b1 .b-title{opacity:1;transform:none}
+.lc-lanes{position:absolute;inset:0}
+.lc-lane{position:absolute;left:0;right:0;height:16%;border-radius:8px;border:1px solid;display:flex;align-items:center;padding-left:10px;opacity:0;transform:scaleX(.2);transform-origin:left center;transition:transform .55s cubic-bezier(.2,.7,.3,1),opacity .4s ease}
+/* lane tints: v3 tokens (procedural/core/learned/episodic/working);
+   border alpha .55+ so every lane reads as a bordered element */
+.lc-l-proc{top:2%;border-color:rgba(74,194,107,.55);background:rgba(74,194,107,.09)}
+.lc-l-core{top:22%;border-color:rgba(255,166,87,.55);background:rgba(255,166,87,.09)}
+.lc-l-learned{top:42%;border-color:rgba(210,168,255,.55);background:rgba(210,168,255,.09)}
+.lc-l-epi{top:62%;border-color:rgba(121,192,255,.55);background:rgba(121,192,255,.09)}
+.lc-l-work{top:82%;border-color:rgba(170,180,191,.55);background:rgba(170,180,191,.10)}
+.lc-lab{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(9px,1.6vw,12px);letter-spacing:.05em}
+.lc-lab em{font-style:normal;opacity:.8;font-size:.82em}
+.lc-l-proc .lc-lab{color:var(--procedural)}.lc-l-core .lc-lab{color:var(--core)}.lc-l-learned .lc-lab{color:var(--learned)}.lc-l-epi .lc-lab{color:var(--episodic)}.lc-l-work .lc-lab{color:var(--working)}
+.slide[data-slide="lifecycle"].b1 .lc-lane{opacity:1;transform:scaleX(1)}
+.slide[data-slide="lifecycle"].b1 .lc-lane:nth-child(1){transition-delay:0s}
+.slide[data-slide="lifecycle"].b1 .lc-lane:nth-child(2){transition-delay:.09s}
+.slide[data-slide="lifecycle"].b1 .lc-lane:nth-child(3){transition-delay:.18s}
+.slide[data-slide="lifecycle"].b1 .lc-lane:nth-child(4){transition-delay:.27s}
+.slide[data-slide="lifecycle"].b1 .lc-lane:nth-child(5){transition-delay:.36s}
+.lc-card{position:absolute;top:86%;width:clamp(84px,17%,150px);box-sizing:border-box;padding:4px 7px;border-radius:6px;border:1px solid var(--line);background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,11px);color:var(--text);display:flex;align-items:center;gap:5px;opacity:0;transform:translate(-12px,26px);transition:top .8s cubic-bezier(.3,.7,.3,1),left .8s cubic-bezier(.3,.7,.3,1),opacity .45s ease,transform .5s ease,filter .5s ease}
+.lc-c1{left:20%}.lc-c2{left:40%}
+.slide[data-slide="lifecycle"].b2 .lc-c1,.slide[data-slide="lifecycle"].b2 .lc-c2,.slide[data-slide="lifecycle"].b2 .lc-amber{opacity:1;transform:none}
+.slide[data-slide="lifecycle"].b2 .lc-c2{transition-delay:.16s}
+.slide[data-slide="lifecycle"].b2 .lc-amber{transition-delay:.32s}
+/* Tuesday note rides in the working lane; .tnote supplies the amber-card
+   look (engine contract) — this companion class only places it */
+.lc-amber{position:absolute;top:82%;left:62%;width:clamp(150px,31%,280px);transform:translate(-12px,26px);transition:opacity .45s ease,transform .5s ease}
+.lc-clock{width:clamp(12px,2vw,16px);height:auto;flex:none}
+.lc-handg{transform-box:view-box;transform-origin:10px 10px;transition:transform 1.3s steps(7,end)}
+.slide[data-slide="lifecycle"].b3 .lc-handg{transform:rotate(300deg);transition-delay:.5s}
+/* SVG stroke/fill via CSS (presentation attrs can't carry var());
+   hues keep tier identity: clock face=working, hand=core, locks=their tier */
+.lc-clock circle{stroke:var(--working)}
+.lc-clock line{stroke:var(--core)}
+.lc-lock-proc path{stroke:var(--procedural)}.lc-lock-proc rect{fill:var(--procedural)}
+.lc-lock-core path{stroke:var(--core)}.lc-lock-core rect{fill:var(--core)}
+.lc-ttnote{position:absolute;top:77%;left:38%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,10px);color:var(--core);white-space:nowrap;opacity:0;transition:opacity .35s ease .15s}
+.slide[data-slide="lifecycle"].b3 .lc-ttnote{opacity:.9}
+.slide[data-slide="lifecycle"].b4 .lc-stage .lc-ttnote{opacity:0;transition-delay:0s}
+.slide[data-slide="lifecycle"].b4 .lc-stage .lc-c1,.slide[data-slide="lifecycle"].b4 .lc-stage .lc-c2{opacity:0;transform:translateY(-20px) scale(.8);filter:blur(3px)}
+.lc-expired{position:absolute;top:88%;left:28%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(9px,1.5vw,12px);color:#f85149;opacity:0;transform:translateY(6px);transition:opacity .4s ease .25s,transform .4s ease .25s}
+.slide[data-slide="lifecycle"].b4 .lc-expired{opacity:1;transform:none}
+/* digest card is the raised element of the slide: --panel2 + episodic border */
+.lc-digest{left:42%;top:86%;border-color:rgba(121,192,255,.65);background:var(--panel2);opacity:0;transition:top .9s cubic-bezier(.3,.7,.3,1) .45s,opacity .45s ease,transform .5s ease}
+.slide[data-slide="lifecycle"].b5 .lc-digest{opacity:1;top:64%}
+.lc-badge{display:inline-block;margin-left:5px;padding:1px 5px;border-radius:99px;border:1px solid rgba(121,192,255,.7);background:rgba(121,192,255,.18);color:var(--episodic);font-size:.85em;white-space:nowrap;transform:scale(0);transition:transform .4s cubic-bezier(.34,1.6,.64,1)}
+.slide[data-slide="lifecycle"].b5 .lc-badge{transform:scale(1);transition-delay:1.15s}
+.lc-dnote{position:absolute;top:76%;left:42%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.2vw,10px);color:var(--episodic);opacity:0;transition:opacity .4s ease}
+.slide[data-slide="lifecycle"].b5 .lc-dnote{opacity:.85;transition-delay:1.4s}
+.lc-anchor{position:absolute;left:30%;width:clamp(70px,13%,120px);box-sizing:border-box;padding:3px 7px;border-radius:6px;border:1px dashed var(--line);background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.2vw,10px);color:var(--dim);opacity:0;transform:scale(.9);transition:opacity .4s ease,transform .4s ease}
+.lc-a-proc{top:5%}.lc-a-core{top:25%}
+.slide[data-slide="lifecycle"].b6 .lc-anchor{opacity:1;transform:none}
+.slide[data-slide="lifecycle"].b6 .lc-a-core{transition-delay:.2s}
+.lc-lock{position:absolute;left:88%;width:clamp(14px,2.4vw,20px);height:auto;opacity:0;transform:scale(2.1);transition:transform .35s cubic-bezier(.2,.8,.3,1.2),opacity .3s ease}
+.lc-lock-proc{top:4%}.lc-lock-core{top:24%}
+.slide[data-slide="lifecycle"].b6 .lc-lock{opacity:1;transform:scale(1)}
+.slide[data-slide="lifecycle"].b6 .lc-lock-core{transition-delay:.2s}
+.lc-kindnote{position:absolute;top:26%;left:60%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,10px);color:var(--core);opacity:0;transition:opacity .4s ease .45s}
+.slide[data-slide="lifecycle"].b6 .lc-kindnote{opacity:.9}
+/* caption fade-out swaps: superseded beatlines leave the grid cell so the
+   canvas never stacks six captions (scoped, existing bN classes, no new beats) */
+.slide[data-slide="lifecycle"].b2 .beatline[data-beat="1"],
+.slide[data-slide="lifecycle"].b3 .beatline[data-beat="2"],
+.slide[data-slide="lifecycle"].b4 .beatline[data-beat="3"],
+.slide[data-slide="lifecycle"].b5 .beatline[data-beat="4"],
+.slide[data-slide="lifecycle"].b6 .beatline[data-beat="5"]{opacity:0;transition:opacity .35s ease}
+/* beatline reveals, scoped per this slide's beat classes (WP-B contract) */
+.slide[data-slide="lifecycle"].b1 .beatline[data-beat="1"],
+.slide[data-slide="lifecycle"].b2 .beatline[data-beat="2"],
+.slide[data-slide="lifecycle"].b3 .beatline[data-beat="3"],
+.slide[data-slide="lifecycle"].b4 .beatline[data-beat="4"],
+.slide[data-slide="lifecycle"].b5 .beatline[data-beat="5"],
+.slide[data-slide="lifecycle"].b6 .beatline[data-beat="6"]{opacity:1}
+
+/* ================= SLIDE 6 — recall ================= */
+.slide[data-slide="recall"] .b-title{opacity:0;transform:translateY(-8px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="recall"].b1 .b-title{opacity:1;transform:none}
+/* Re-choreographed (plan r2 §1): fusion-formula beat deleted. Story: the
+   agent's question -> the search runs over the shared notebook -> the
+   Tuesday note lights up -> the agent's hook slips it into the prompt.
+   One actor per beat (query pill, index, note, prompt box, hit row);
+   captions are .beatline lines revealed by the rules at the end. */
+.rc-query{position:absolute;top:2%;left:50%;transform:translate(-50%,-10px);padding:4px 14px;border-radius:99px;border:1px solid rgba(121,192,255,.7);background:rgba(121,192,255,.14);color:var(--episodic);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(10px,1.9vw,15px);white-space:nowrap;opacity:0;transition:opacity .45s ease,transform .55s cubic-bezier(.2,.7,.3,1)}
+.slide[data-slide="recall"].b1 .rc-query{opacity:1;transform:translate(-50%,0)}
+.rc-index{position:absolute;top:15%;left:14%;right:14%;height:42%;box-sizing:border-box;padding:8px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);opacity:0;transform:translateY(12px);transition:opacity .45s ease,transform .55s cubic-bezier(.2,.7,.3,1)}
+.slide[data-slide="recall"].b2 .rc-index{opacity:1;transform:none}
+.rc-idxlab{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,10px);color:var(--dim);letter-spacing:.05em;margin-bottom:4px}
+.rc-inote{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--working);padding:3px 2px;border-bottom:1px solid var(--line);transition:opacity .4s ease}
+.rc-inote:last-of-type{border-bottom:none}
+/* b3 actor — the Tuesday note surfaces with the engine's .is-glow state;
+   the companion class only places it inside the index */
+.rc-amber{margin-top:6px;transform:translateY(8px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="recall"].b3 .rc-amber{opacity:1;transform:none}
+/* b4 actor — the prompt the hook fills before the agent answers */
+.rc-prompt{position:absolute;top:61%;left:50%;transform:translate(-50%,10px);display:flex;align-items:center;gap:8px;padding:5px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel2);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.5vw,12px);color:var(--text);white-space:nowrap;opacity:0;transition:opacity .45s ease,transform .5s ease}
+.slide[data-slide="recall"].b4 .rc-prompt{opacity:1;transform:translate(-50%,0)}
+.rc-chip{padding:1px 8px;border-radius:99px;border:1px solid rgba(255,166,87,.7);background:rgba(255,166,87,.14);color:var(--core);font-size:.9em}
+.rc-row{position:absolute;top:92%;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:3px 10px;border-radius:6px;border:1px solid var(--line);background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--working);white-space:nowrap;opacity:0;transition:opacity .4s ease}
+.slide[data-slide="recall"].b5 .rc-row{opacity:1}
+.rc-hit{padding:1px 7px;border-radius:99px;border:1px solid rgba(74,194,107,.7);background:rgba(74,194,107,.16);color:var(--procedural);transform:scale(0);transition:transform .4s cubic-bezier(.34,1.7,.64,1) .25s}
+.slide[data-slide="recall"].b5 .rc-hit{transform:scale(1)}
+/* fade-out swap: once the hook has the note (b4), the generic index rows
+   supersede out so the index shrinks to the amber card + prompt context */
+.slide[data-slide="recall"].b4 .rc-inote{opacity:0}
+/* caption fade-out swaps (superseded beatlines leave the grid cell) */
+.slide[data-slide="recall"].b2 .beatline[data-beat="1"],
+.slide[data-slide="recall"].b3 .beatline[data-beat="2"],
+.slide[data-slide="recall"].b4 .beatline[data-beat="3"],
+.slide[data-slide="recall"].b5 .beatline[data-beat="4"]{opacity:0;transition:opacity .35s ease}
+/* beatline reveals, scoped per this slide's beat classes (WP-B contract) */
+.slide[data-slide="recall"].b1 .beatline[data-beat="1"],
+.slide[data-slide="recall"].b2 .beatline[data-beat="2"],
+.slide[data-slide="recall"].b3 .beatline[data-beat="3"],
+.slide[data-slide="recall"].b4 .beatline[data-beat="4"],
+.slide[data-slide="recall"].b5 .beatline[data-beat="5"]{opacity:1}
+
+/* ================= SLIDE 7 — dupes ================= */
+.slide[data-slide="dupes"] .b-title{opacity:0;transform:translateY(-8px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="dupes"].b1 .b-title{opacity:1;transform:none}
+.dp-card{position:absolute;top:4%;width:30%;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid var(--line);background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--text);transition:left .8s cubic-bezier(.3,.7,.3,1),opacity .5s ease,transform .6s ease,border-color .5s ease}
+.dp-card em{display:block;font-style:normal;color:var(--dim);margin-top:2px}
+.dp-b{left:62%}
+/* Tuesday note IS the left card: engine .tnote supplies the look, the
+   companion class only places it and carries the slide-together movement */
+.dp-tn{position:absolute;top:4%;left:6%;width:32%;transform:translateY(-6px);transition:left .8s cubic-bezier(.3,.7,.3,1),opacity .5s ease,transform .6s ease}
+.slide[data-slide="dupes"].b1 .dp-tn{left:18%;transform:none}
+.slide[data-slide="dupes"].b1 .dp-b{left:48%;transition-delay:.12s}
+.slide[data-slide="dupes"].b3 .dp-tn{left:34%}
+.slide[data-slide="dupes"].b3 .dp-b{left:37%;opacity:0;transform:translateY(10px) scale(.9)}
+.dp-meter{position:absolute;top:38%;left:18%;width:64%;height:9%;display:flex;align-items:center;gap:8px;opacity:0;transition:opacity .4s ease}
+.slide[data-slide="dupes"].b2 .dp-meter{opacity:1}
+.dp-mtrack{position:relative;flex:1;height:8px;border-radius:99px;background:var(--panel);border:1px solid var(--line);overflow:hidden}
+.dp-mfill{position:absolute;inset:0;border-radius:99px;background:linear-gradient(90deg,var(--episodic),var(--procedural));transform:scaleX(0);transform-origin:left center;transition:transform 1.3s cubic-bezier(.3,.7,.3,1)}
+.slide[data-slide="dupes"].b2 .dp-mfill{transform:scaleX(.97)}
+.dp-mtick{position:absolute;top:-3px;bottom:-3px;left:97%;width:2px;background:#f85149}
+.dp-mval{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(9px,1.6vw,13px);color:var(--procedural);min-width:4.5ch;opacity:0;transition:opacity .3s ease 1.1s}
+.slide[data-slide="dupes"].b2 .dp-mval{opacity:1}
+.dp-mlab{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,10px);color:var(--working);white-space:nowrap}
+.dp-thread{position:absolute;top:24%;left:0;width:100%;height:12%}
+.dp-thpath{fill:none;stroke:var(--episodic);stroke-width:2;stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset .6s ease .5s}
+.slide[data-slide="dupes"].b3 .dp-thpath{stroke-dashoffset:0}
+.dp-thtag{position:absolute;top:20%;left:56%;padding:1px 7px;border-radius:99px;border:1px solid rgba(121,192,255,.7);background:rgba(121,192,255,.14);color:var(--episodic);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(7px,1.2vw,10px);white-space:nowrap;opacity:0;transition:opacity .4s ease .9s}
+.slide[data-slide="dupes"].b3 .dp-thtag{opacity:1}
+.dp-canon{position:absolute;top:26%;left:70%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.3vw,10px);color:var(--procedural);opacity:0;transition:opacity .4s ease 1s}
+.slide[data-slide="dupes"].b3 .dp-canon{opacity:1}
+.dp-adv{position:absolute;top:50%;left:50%;transform:translateX(-50%);padding:2px 10px;border-radius:99px;border:1px dashed rgba(255,166,87,.7);background:rgba(255,166,87,.10);color:var(--core);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(7px,1.3vw,10px);white-space:nowrap;opacity:0;transition:opacity .4s ease 1.3s}
+.slide[data-slide="dupes"].b3 .dp-adv{opacity:1}
+.dp-pair{position:absolute;top:64%;left:8%;width:38%;display:flex;gap:8px;opacity:0;transform:translateY(12px);transition:opacity .4s ease,transform .4s ease}
+.slide[data-slide="dupes"].b4 .dp-pair{opacity:1;transform:none}
+.dp-mini{flex:1;box-sizing:border-box;padding:4px 7px;border-radius:6px;border:1px solid var(--line);background:var(--panel);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(7px,1.2vw,10px);color:var(--working)}
+.dp-pmeta{position:absolute;top:64%;right:6%;text-align:right;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--working);opacity:0;transition:opacity .4s ease .2s}
+.slide[data-slide="dupes"].b4 .dp-pmeta{opacity:1}
+.dp-flag{position:absolute;top:78%;left:50%;transform:translateX(-50%) scale(2.2) rotate(-6deg);padding:2px 12px;border:2px solid #f85149;border-radius:6px;color:#f85149;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(9px,1.7vw,13px);font-weight:700;letter-spacing:.08em;opacity:0;transition:transform .35s cubic-bezier(.2,.8,.3,1.2),opacity .3s ease}
+.slide[data-slide="dupes"].b4 .dp-flag{opacity:1;transform:translateX(-50%) scale(1) rotate(-6deg)}
+.dp-pnote{position:absolute;top:90%;left:50%;transform:translateX(-50%);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(7px,1.2vw,10px);color:var(--dim);white-space:nowrap;opacity:0;transition:opacity .4s ease .5s}
+.slide[data-slide="dupes"].b4 .dp-pnote{opacity:1}
+/* narrow viewports: floating labels collide with cards; the prose below carries
+   the same facts (v2 rule kept working, now slide-scoped per .active discipline) */
+@media (max-width:600px){.slide[data-slide="dupes"] .dp-thtag,.slide[data-slide="dupes"] .dp-canon,.slide[data-slide="dupes"] .dp-pmeta{display:none}}
+/* caption fade-out swaps (superseded beatlines leave the grid cell) */
+.slide[data-slide="dupes"].b2 .beatline[data-beat="1"],
+.slide[data-slide="dupes"].b3 .beatline[data-beat="2"],
+.slide[data-slide="dupes"].b4 .beatline[data-beat="3"]{opacity:0;transition:opacity .35s ease}
+/* beatline reveals, scoped per this slide's beat classes (WP-B contract) */
+.slide[data-slide="dupes"].b1 .beatline[data-beat="1"],
+.slide[data-slide="dupes"].b2 .beatline[data-beat="2"],
+.slide[data-slide="dupes"].b3 .beatline[data-beat="3"],
+.slide[data-slide="dupes"].b4 .beatline[data-beat="4"]{opacity:1}
+
+/* ================= SLIDE 8 — tombstone ================= */
+.slide[data-slide="tombstone"] .b-title{opacity:0;transform:translateY(-8px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="tombstone"].b1 .b-title{opacity:1;transform:none}
+/* Tuesday note IS the card being tombstoned: engine .tnote + .is-dim supply
+   the look; the companion class only places it and carries the movement */
+.tb-ttn{position:absolute;top:30%;left:12%;width:32%;z-index:1;transition:left .9s cubic-bezier(.3,.7,.3,1),top .9s cubic-bezier(.3,.7,.3,1),opacity .6s ease,transform .6s ease,filter .6s ease}
+.slide[data-slide="tombstone"].b2 .tb-ttn{left:60%;top:34%;filter:grayscale(.7) brightness(.7)}
+.slide[data-slide="tombstone"].b5 .tb-ttn{opacity:0;transform:scale(.55) translateY(14px);filter:blur(3px)}
+.tb-stamp{position:absolute;top:24%;left:8%;z-index:3;padding:3px 10px;border:2px solid #f85149;border-radius:6px;color:#f85149;background:rgba(248,81,73,.08);font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.5vw,12px);font-weight:700;white-space:nowrap;opacity:0;transform:scale(2.4) rotate(-14deg);transition:transform .3s cubic-bezier(.2,.8,.3,1.3),opacity .25s ease}
+.slide[data-slide="tombstone"].b1 .tb-stamp{opacity:1;transform:scale(1) rotate(-8deg)}
+.slide[data-slide="tombstone"].b2 .tb-stamp{opacity:.45;transform:scale(.85) rotate(-8deg) translate(150%,26%)}
+.slide[data-slide="tombstone"].b5 .tb-stamp{opacity:0}
+.tb-wall{position:absolute;top:10%;left:54%;width:42%;height:74%;z-index:2;border-radius:10px;border:1px solid var(--line);background:var(--panel2);display:flex;align-items:flex-start;justify-content:center;padding-top:8px;opacity:0;transform:translateY(14px);transition:opacity .5s ease,transform .5s ease}
+.slide[data-slide="tombstone"].b2 .tb-wall{opacity:1;transform:none}
+.tb-wlab{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--working);text-align:center}
+.tb-arc{position:absolute;top:6%;left:0;width:100%;height:88%;z-index:0;pointer-events:none}
+.tb-arcpath{fill:none;stroke:var(--episodic);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset 1.4s ease}
+.slide[data-slide="tombstone"].b3 .tb-arcpath{stroke-dashoffset:0}
+.tb-arclab{position:absolute;top:8%;left:66%;z-index:3;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(9px,1.6vw,13px);color:var(--episodic);opacity:0;transition:opacity .4s ease 1.2s}
+.tb-stage{overflow:hidden}
+.slide[data-slide="tombstone"].b3 .tb-arclab{opacity:1}
+.tb-rstroke{fill:none;stroke:var(--procedural);stroke-width:2.5;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset .8s ease}
+.slide[data-slide="tombstone"].b4 .tb-rstroke{stroke-dashoffset:0}
+.tb-rhead{fill:var(--procedural);opacity:0;transition:opacity .3s ease .7s}
+.slide[data-slide="tombstone"].b4 .tb-rhead{opacity:1}
+.tb-rlab{position:absolute;top:88%;left:6%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.4vw,11px);color:var(--procedural);white-space:nowrap;opacity:0;transform:translateX(-12px);transition:opacity .4s ease .5s,transform .4s ease .5s}
+.slide[data-slide="tombstone"].b4 .tb-rlab{opacity:1;transform:none}
+.tb-claw{position:absolute;top:26%;left:-25%;width:22%;z-index:4;opacity:0;transition:left 1.5s cubic-bezier(.4,0,.6,1),opacity .3s ease}
+.slide[data-slide="tombstone"].b5 .tb-claw{left:72%;opacity:1}
+.tb-gcnote{position:absolute;top:52%;left:50%;transform:translateX(-50%);z-index:5;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(8px,1.5vw,12px);color:var(--core);white-space:nowrap;opacity:0;transition:opacity .4s ease 1.2s}
+.slide[data-slide="tombstone"].b5 .tb-gcnote{opacity:1}
+/* claw SVG stroke via CSS (presentation attrs can't carry var()) */
+.tb-claw path{stroke:var(--core)}
+/* fade-out swaps: hard-delete (b5) supersedes the tombstone wall — the panel
+   "tombstone and all" leaves the stage; caption swaps keep one line visible */
+.slide[data-slide="tombstone"].b5 .tb-wall{opacity:0;transition:opacity .5s ease}
+.slide[data-slide="tombstone"].b2 .beatline[data-beat="1"],
+.slide[data-slide="tombstone"].b3 .beatline[data-beat="2"],
+.slide[data-slide="tombstone"].b4 .beatline[data-beat="3"],
+.slide[data-slide="tombstone"].b5 .beatline[data-beat="4"]{opacity:0;transition:opacity .35s ease}
+.tb-x{position:absolute;top:38%;left:66%;z-index:5;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:clamp(12px,2.4vw,20px);color:#f85149;opacity:0;transform:scale(2);transition:opacity .3s ease 1s,transform .35s cubic-bezier(.2,.8,.3,1.2) 1s}
+.slide[data-slide="tombstone"].b5 .tb-x{opacity:.9;transform:scale(1)}
+/* beatline reveals, scoped per this slide's beat classes (WP-B contract) */
+.slide[data-slide="tombstone"].b1 .beatline[data-beat="1"],
+.slide[data-slide="tombstone"].b2 .beatline[data-beat="2"],
+.slide[data-slide="tombstone"].b3 .beatline[data-beat="3"],
+.slide[data-slide="tombstone"].b4 .beatline[data-beat="4"],
+.slide[data-slide="tombstone"].b5 .beatline[data-beat="5"]{opacity:1}
+
+/* mobile ≤700px: local --aspect redefinition on .canvas (engine reads the
+   var; --aspect-r kept in sync so the width math matches). 3/2 keeps a
+   horizontal ratio with more height for the stacked beats; .canvas clips,
+   so the page never scrolls. */
+@media (max-width:700px){
+  .slide[data-slide="lifecycle"] .canvas{--aspect:3/2;--aspect-r:1.5}
+  .slide[data-slide="recall"] .canvas{--aspect:3/2;--aspect-r:1.5}
+  .slide[data-slide="dupes"] .canvas{--aspect:3/2;--aspect-r:1.5}
+  .slide[data-slide="tombstone"] .canvas{--aspect:3/2;--aspect-r:1.5}
+}
+</style>
+
+<section class="slide" data-slide="lifecycle">
+  <div class="canvas">
+  <div class="b-wrap">
+    <h2 class="b-title" data-beat="1" data-anim="fade">Does this note deserve to stick around?</h2>
+    <div class="b-stage lc-stage">
+      <div class="lc-lanes" data-beat="1" data-anim="draw">
+        <div class="lc-lane lc-l-proc"><span class="lc-lab">procedural</span></div>
+        <div class="lc-lane lc-l-core"><span class="lc-lab">core</span></div>
+        <div class="lc-lane lc-l-learned"><span class="lc-lab">learned</span></div>
+        <div class="lc-lane lc-l-epi"><span class="lc-lab">episodic</span></div>
+        <div class="lc-lane lc-l-work"><span class="lc-lab">working <em>ttl_seconds</em></span></div>
+      </div>
+      <div class="lc-card lc-c1" data-beat="2" data-anim="fly-in">note · standup</div>
+      <div class="lc-card lc-c2" data-beat="2" data-anim="fly-in">note · todo
+        <svg class="lc-clock" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="8" fill="none" stroke-width="1.5"/><g class="lc-handg"><line x1="10" y1="10" x2="10" y2="4" stroke-width="1.6" stroke-linecap="round"/></g></svg>
+      </div>
+      <span class="lc-ttnote" data-beat="3" data-anim="morph">deadline ticking…</span>
+      <div class="tnote lc-amber" data-beat="2"><div class="tnote-body">deploy FastAPI with SQLite WAL</div><div class="tnote-meta">tuesday · 6:04 pm</div></div>
+      <span class="lc-expired" data-beat="4" data-anim="fade">expired</span>
+      <div class="lc-card lc-digest" data-beat="5" data-anim="morph">digest<span class="lc-badge">recall_hits ≥ 1</span></div>
+      <span class="lc-dnote" data-beat="5">nightly job · digests only</span>
+      <div class="lc-anchor lc-a-proc" data-beat="6">proc · anchored</div>
+      <div class="lc-anchor lc-a-core" data-beat="6">core · anchored</div>
+      <svg class="lc-lock lc-lock-proc" data-beat="6" data-anim="stamp" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke-width="2"/><rect x="6" y="10" width="12" height="9" rx="2"/></svg>
+      <svg class="lc-lock lc-lock-core" data-beat="6" data-anim="stamp" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke-width="2"/><rect x="6" y="10" width="12" height="9" rx="2"/></svg>
+      <span class="lc-kindnote" data-beat="6" data-anim="fade">set by kind, not by recall</span>
+    </div>
+    <div class="b-caps">
+    <p class="beatline" data-beat="1">Five tiers, bottom to top — the working tier at the bottom is where a note's deadline starts running.</p>
+    <p class="beatline" data-beat="1">Deeper tiers are chosen by what a note IS — habits, facts, and standing rules — not by how often they're pulled.</p>
+    <p class="beatline" data-beat="2">Notes pile into the working tier — Tuesday's fix among them — and nothing sticks there yet.</p>
+    <p class="beatline" data-beat="3">The deadline does not wait: the clock on every working note started the moment it landed.</p>
+    <p class="beatline" data-beat="4">A working note that is never recalled simply expires — that is how the working tier forgets.</p>
+    <p class="beatline" data-beat="5">Notes saved as task digests get a deadline: one recalled before its deadline earns a place in episodic memory — the nightly job promotes only those.</p>
+    <p class="beatline" data-beat="6">The deeper tiers — learned, core, procedural — are earned by what a note IS, not by how often it's pulled.</p>
+    </div>
+    <footer class="b-foot"><code>ark_memory/models.py:7-12 · ark_memory/app.py:1042-1061 · scripts/nightly_promotion.py · docs/record_schema.md:41</code></footer>
+  </div>
+  </div>
+</section>
+
+<section class="slide" data-slide="recall">
+  <div class="canvas">
+  <div class="b-wrap">
+    <h2 class="b-title" data-beat="1" data-anim="fade">Wednesday 9:02 am — your agent is asked "how do we deploy?"</h2>
+    <div class="b-stage rc-stage">
+      <span class="rc-query" data-beat="1">"how do we deploy?"</span>
+      <div class="rc-index" data-beat="2">
+        <div class="rc-idxlab">the shared notebook</div>
+        <div class="rc-inote">standup notes</div>
+        <div class="rc-inote">groceries · milk, eggs</div>
+        <div class="rc-inote">todo · water the plants</div>
+        <div class="tnote is-glow rc-amber" data-beat="3"><div class="tnote-body">deploy FastAPI with SQLite WAL</div><div class="tnote-meta">tuesday · 6:04 pm</div></div>
+      </div>
+      <div class="rc-prompt" data-beat="4"><span>your agent's prompt — before it answers</span><span class="rc-chip">the Tuesday note</span></div>
+      <div class="rc-row" data-beat="5">every recall is logged<span class="rc-hit">recall_hits +1</span></div>
+    </div>
+    <div class="b-caps">
+    <p class="beatline" data-beat="1">It's Wednesday, 9:02 am, and your agent is asked: how do we deploy? It has no idea — so the first thing it does is search the shared notebook.</p>
+    <p class="beatline" data-beat="2">The search is word-matching plus meaning-based search — if meaning can't be judged, it falls back to word-matching alone.</p>
+    <p class="beatline" data-beat="3">The question's words match what Tuesday's note says — so the amber card lights up in the index.</p>
+    <p class="beatline" data-beat="4">Your agent's hook slips it into the prompt before it answers — the agent pulls the note; nothing is pushed from the server.</p>
+    <p class="beatline" data-beat="5">Every recall ticks the note's hit counter — the same counter the nightly job checks before promoting digests.</p>
+    </div>
+    <footer class="b-foot"><code>ark_memory/app.py:30-44,1177-1209 · ark_memory/app.py:1166,1232-1268 · hook.py:485-518,728-732 · docs/record_schema.md:59-69</code></footer>
+  </div>
+  </div>
+</section>
+<section class="slide" data-slide="dupes">
+  <div class="canvas">
+  <div class="b-wrap">
+    <h2 class="b-title" data-beat="1" data-anim="fade">Thursday: a teammate's agent remembers the same thing.</h2>
+    <div class="b-stage dp-stage">
+      <div class="tnote dp-tn" data-beat="1"><div class="tnote-body">deploy FastAPI w/ SQLite WAL</div><div class="tnote-meta">yours · Tuesday 6:04 pm</div></div>
+      <div class="dp-card dp-b" data-beat="1" data-anim="morph">deploy FastAPI w/ SQLite WAL mode<em>hook.py · 218 chars</em></div>
+      <div class="dp-meter" data-beat="2" data-anim="sweep">
+        <span class="dp-mlab">similarity</span>
+        <span class="dp-mtrack"><span class="dp-mfill"></span><span class="dp-mtick"></span></span>
+        <span class="dp-mval">0.97</span>
+      </div>
+      <svg class="dp-thread" viewBox="0 0 800 60" preserveAspectRatio="none" aria-hidden="true"><path class="dp-thpath" pathLength="1" d="M500,6 C560,6 585,44 655,44"/></svg>
+      <span class="dp-thtag" data-beat="3" data-anim="draw">superseded_by → canonical</span>
+      <span class="dp-canon" data-beat="3" data-anim="fade">canonical</span>
+      <span class="dp-adv" data-beat="3" data-anim="fade">merge_suggestions — advisory only, nothing auto-applied</span>
+      <div class="dp-pair" data-beat="4" data-anim="fade">
+        <div class="dp-mini">postgres pool sizing…</div>
+        <div class="dp-mini">redis pool off…</div>
+      </div>
+      <div class="dp-pmeta" data-beat="4">similarity 0.88 · 0 shared tokens · bodies ≥ 40 chars</div>
+      <span class="dp-flag" data-beat="4" data-anim="stamp">CONTRADICTION</span>
+      <span class="dp-pnote" data-beat="4">exact dupes already died at ingest: sha256 over NFC+casefold+whitespace (app.py:1067-1090)</span>
+    </div>
+    <div class="b-caps">
+    <p class="beatline" data-beat="1">Thursday: a teammate's agent remembered the same fix and saved its own copy — two characters different from Tuesday's note.</p>
+    <p class="beatline" data-beat="2">The two get compared: similarity 0.97 crosses the 0.97 line, so the system flags the pair as near-identical.</p>
+    <p class="beatline" data-beat="3">Near-identical notes get a merge suggestion — a human decides; nothing is applied automatically.</p>
+    <p class="beatline" data-beat="4">And the reverse case: two notes that disagree still score high on similarity while sharing no words — flagged as a contradiction, still advisory only.</p>
+    </div>
+    <footer class="b-foot"><code>ark_memory/app.py:77,84-85 · ark_memory/app.py:1067-1090 · ark_memory/app.py:1454-1457 · docs/record_schema.md:112-119</code></footer>
+  </div>
+  </div>
+</section>
+
+<section class="slide" data-slide="tombstone">
+  <div class="canvas">
+  <div class="b-wrap">
+    <h2 class="b-title" data-beat="1" data-anim="fade">Friday: the note turns out to be wrong.</h2>
+    <div class="b-stage tb-stage">
+      <svg class="tb-arc" viewBox="0 0 800 450" preserveAspectRatio="none" aria-hidden="true">
+        <path class="tb-arcpath" pathLength="1" d="M600,60 A140,140 0 1 1 462,205"/>
+        <path class="tb-rstroke" pathLength="1" d="M170,415 C300,440 430,390 520,275"/>
+        <path class="tb-rhead" d="M520,275 l-17,-1 l9,-14 z"/>
+      </svg>
+      <div class="tnote is-dim tb-ttn"><div class="tnote-body">deploy FastAPI with SQLite WAL</div><div class="tnote-meta">tuesday · 6:04 pm</div></div>
+      <span class="tb-stamp" data-beat="1" data-anim="stamp">DELETE /api/memories/{id}</span>
+      <div class="tb-wall" data-beat="2" data-anim="fade"><span class="tb-wlab">hidden from<br>every read path</span></div>
+      <span class="tb-arclab" data-beat="3" data-anim="draw">90 d</span>
+      <span class="tb-rlab" data-beat="4" data-anim="sweep">POST /api/restore/{id} — restorable</span>
+      <svg class="tb-claw" data-beat="5" data-anim="sweep" viewBox="0 0 90 70" aria-hidden="true">
+        <path d="M5,8 H85 M15,8 c0,20 -8,26 -12,32 M45,8 c0,20 -8,26 -12,32 M75,8 c0,20 -8,26 -12,32 M15,8 v14 M45,8 v14 M75,8 v14" fill="none" stroke-width="4" stroke-linecap="round"/>
+      </svg>
+      <span class="tb-gcnote" data-beat="5">hard-deleted — nightly GC · tombstone_gc.py</span>
+      <span class="tb-x" data-beat="5" data-anim="stamp">✕</span>
+    </div>
+    <div class="b-caps">
+    <p class="beatline" data-beat="1">Friday: someone checks the deploy note and it's wrong — so it gets deleted. Delete only stamps a date; nothing is erased.</p>
+    <p class="beatline" data-beat="2">The stamped note hides from every read path — but the row is still there, which is the whole point.</p>
+    <p class="beatline" data-beat="3">Why 90 days? Long enough to catch a wrong delete, bounded so storage can't grow forever.</p>
+    <p class="beatline" data-beat="4">Within those 90 days one call restores it — a mistaken delete is recoverable.</p>
+    <p class="beatline" data-beat="5">After 90 days a nightly job erases it for good — tombstone and all.</p>
+    </div>
+    <footer class="b-foot"><code>ark_memory/tombstone_gc.py:21-22 · ark_memory/app.py:1487-1594 · docs/record_schema.md:169-176</code></footer>
+  </div>
+  </div>
+</section>
+<!-- /WP3 slides-b -->

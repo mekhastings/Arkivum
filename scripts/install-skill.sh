@@ -1,6 +1,6 @@
 #!/bin/sh
 # Universal installer for ark-memory skill + MCP + hook - works on any agent framework
-# All agents share same memory-server WAL at http://127.0.0.1:8765
+# All agents share the same memory-server WAL (default below; ARK_MEMORY_URL for remote)
 set -e
 REPO="${1:-https://github.com/mekhastings/Arkivum.git}"
 URL="${ARK_MEMORY_URL:-http://127.0.0.1:8765}"

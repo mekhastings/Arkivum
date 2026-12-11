@@ -1,6 +1,7 @@
 """Nightly digest promotion (plan WP-J2, rule DG4).
 
-Run from cron on memory-server, 10 minutes after nightly_maintenance, e.g.:
+Run from cron on the memory server, 10 minutes after nightly_maintenance, e.g.
+(INSTALL_DIR = deploy dir, e.g. /opt/ark-memory):
     25 3 * * * cd /opt/ark-memory && .venv/bin/python scripts/nightly_promotion.py >> /tmp/ark-promote.log 2>&1
 
 Rule: a digest row is promoted out of the working tier when
@@ -36,6 +37,7 @@ import sqlite3
 import sys
 import time
 
+# ARK_DB must point at the real DB (default assumes INSTALL_DIR=/opt/ark-memory).
 DB_PATH = os.getenv("ARK_DB", "/opt/ark-memory/memory.db")
 
 # v6 columns the promotion rule depends on; absent -> pre-v6 DB, exit cleanly.

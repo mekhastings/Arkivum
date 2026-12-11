@@ -1,11 +1,15 @@
+# Example unit for the memory server. INSTALL_DIR = where the repo + venv
+# live (example default: /opt/ark-memory); change every /opt/ark-memory and
+# the backups dir below to match your deployment before use.
 [Unit]
 Description=Ark Memory Widget - SQLite WAL + tmpfs scratch
 After=network.target
 Wants=network.target
 
 [Service]
-User=service-user
-Group=service-user
+# CHANGE: dedicated unprivileged user for this deployment
+User=arkmem
+Group=arkmem
 WorkingDirectory=/opt/ark-memory
 Environment=ARK_DB=/opt/ark-memory/memory.db
 Environment=ARK_SCRATCH=/opt/ark-memory/scratch

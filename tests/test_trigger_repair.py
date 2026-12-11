@@ -14,7 +14,7 @@ import pytest
 
 from ark_memory.schema_migration import repair_legacy_fts_triggers
 
-# The exact legacy trigger bodies found on memory-server (pre-8af95fb).
+# The exact legacy trigger bodies found on the memory server (pre-8af95fb).
 _LEGACY_SCHEMA = """
 CREATE TABLE memories (
   id TEXT PRIMARY KEY,
