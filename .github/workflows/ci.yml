@@ -20,6 +20,10 @@ jobs:
           set -o pipefail
           timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
           echo "EXIT:$?"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: cd ui && npm ci --ignore-scripts && npm test
 
   deploy:
     needs: test
@@ -39,7 +43,7 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - run: |
           set -e
           echo "=== deploy: setup-python python=$(python --version) node=$(node --version) ==="
@@ -47,7 +51,7 @@ jobs:
           .venv/bin/pip install -q -e .
           echo "=== build UI (force-graph) ==="
           if [ -f ui/package.json ]; then
-            cd ui && npm ci --ignore-scripts || npm install
+            cd ui && npm ci --ignore-scripts
             npm run build
             # vite lib build only outputs ark-memory-browser.js, copy index for /ui
             mkdir -p dist
