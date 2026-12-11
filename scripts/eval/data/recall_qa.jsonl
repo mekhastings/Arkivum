@@ -1,0 +1,60 @@
+{"q": "How many threads does the gateway worker pool run in EU-WEST-2?", "expected_ids": ["ev-0001"], "type": "paraphrase", "notes": "paraphrase of gateway worker-pool fact"}
+{"q": "gateway health checks probe port interval", "expected_ids": ["ev-0002"], "type": "paraphrase", "notes": "keyword-style probe-port question"}
+{"q": "Which TLS version was enabled on the gateway in EU-WEST-2?", "expected_ids": ["ev-0003"], "type": "paraphrase", "notes": "paraphrase of gateway TLS upgrade"}
+{"q": "How long are gateway logs retained in US-EAST-1?", "expected_ids": ["ev-0004"], "type": "paraphrase", "notes": "paraphrase of gateway retention cut"}
+{"q": "vault worker pool threads load testing", "expected_ids": ["ev-0011"], "type": "paraphrase", "notes": "keyword-style worker-pool question"}
+{"q": "What port and interval do vault health probes use in AP-SOUTH-1?", "expected_ids": ["ev-0012"], "type": "paraphrase", "notes": "paraphrase of vault probe config"}
+{"q": "Was TLS 1.3 enabled on the vault endpoint, and which ticket closed it?", "expected_ids": ["ev-0013"], "type": "paraphrase", "notes": "paraphrase of vault TLS ticket"}
+{"q": "vault log retention 30 days EU-WEST-2", "expected_ids": ["ev-0014"], "type": "paraphrase", "notes": "keyword-style retention question"}
+{"q": "How many worker threads were added to the relay in US-EAST-1?", "expected_ids": ["ev-0021"], "type": "paraphrase", "notes": "paraphrase of relay worker pool"}
+{"q": "relay health checks probe port 9090 every how many seconds?", "expected_ids": ["ev-0022"], "type": "paraphrase", "notes": "paraphrase of relay probe interval"}
+{"q": "Which ticket tracked the TLS 1.3 upgrade on the relay endpoint?", "expected_ids": ["ev-0023"], "type": "paraphrase", "notes": "paraphrase of relay TLS ticket"}
+{"q": "How many days of relay logs are kept in EU-WEST-2?", "expected_ids": ["ev-0024"], "type": "paraphrase", "notes": "paraphrase of relay retention"}
+{"q": "cache worker pool size EU-WEST-2 threads", "expected_ids": ["ev-0031"], "type": "paraphrase", "notes": "keyword-style worker-pool question"}
+{"q": "Which port does the cache health check probe in US-EAST-1?", "expected_ids": ["ev-0032"], "type": "paraphrase", "notes": "paraphrase of cache probe port"}
+{"q": "Did the cache endpoint get TLS 1.3 in US-EAST-1?", "expected_ids": ["ev-0033"], "type": "paraphrase", "notes": "paraphrase of cache TLS enablement"}
+{"q": "cache log retention AP-SOUTH-1 days", "expected_ids": ["ev-0034"], "type": "paraphrase", "notes": "keyword-style retention question"}
+{"q": "How many threads does the queue worker pool run with on EU-WEST-2?", "expected_ids": ["ev-0041"], "type": "paraphrase", "notes": "paraphrase of queue worker pool"}
+{"q": "queue health checks probe port 8080 interval", "expected_ids": ["ev-0042"], "type": "paraphrase", "notes": "keyword-style probe question"}
+{"q": "Which ticket closed the TLS 1.3 work on the queue endpoint?", "expected_ids": ["ev-0043"], "type": "paraphrase", "notes": "paraphrase of queue TLS ticket"}
+{"q": "How long does the queue keep logs in AP-SOUTH-1?", "expected_ids": ["ev-0044"], "type": "paraphrase", "notes": "paraphrase of queue retention"}
+{"q": "broker worker pool threads US-EAST-1", "expected_ids": ["ev-0051"], "type": "paraphrase", "notes": "keyword-style worker-pool question"}
+{"q": "How often does the broker health check run on EU-WEST-2?", "expected_ids": ["ev-0052"], "type": "paraphrase", "notes": "paraphrase of broker probe interval"}
+{"q": "Which TLS version was enabled on the broker in US-EAST-1?", "expected_ids": ["ev-0053"], "type": "paraphrase", "notes": "paraphrase of broker TLS upgrade"}
+{"q": "broker log retention 90 days", "expected_ids": ["ev-0054"], "type": "paraphrase", "notes": "keyword-style retention question"}
+{"q": "How many threads run the shard worker pool in AP-SOUTH-1?", "expected_ids": ["ev-0061"], "type": "paraphrase", "notes": "paraphrase of shard worker pool"}
+{"q": "shard health checks probe port AP-SOUTH-1", "expected_ids": ["ev-0062"], "type": "paraphrase", "notes": "keyword-style probe question"}
+{"q": "Was the shard endpoint upgraded to TLS 1.3?", "expected_ids": ["ev-0063"], "type": "paraphrase", "notes": "paraphrase of shard TLS upgrade"}
+{"q": "How many days are shard logs retained in AP-SOUTH-1?", "expected_ids": ["ev-0064"], "type": "paraphrase", "notes": "paraphrase of shard retention"}
+{"q": "proxy worker pool 32 threads US-EAST-1", "expected_ids": ["ev-0071"], "type": "paraphrase", "notes": "keyword-style worker-pool question"}
+{"q": "What interval do proxy health probes use on US-EAST-1?", "expected_ids": ["ev-0072"], "type": "paraphrase", "notes": "paraphrase of proxy probe interval"}
+{"q": "Which ticket records the TLS 1.3 enablement on the proxy?", "expected_ids": ["ev-0073"], "type": "paraphrase", "notes": "paraphrase of proxy TLS ticket"}
+{"q": "proxy log retention 14 days EU-WEST-2", "expected_ids": ["ev-0074"], "type": "paraphrase", "notes": "keyword-style retention question"}
+{"q": "How many threads does the ledger worker pool use on EU-WEST-2?", "expected_ids": ["ev-0081"], "type": "paraphrase", "notes": "paraphrase of ledger worker pool"}
+{"q": "ledger health checks probe port 8443", "expected_ids": ["ev-0082"], "type": "paraphrase", "notes": "keyword-style probe question"}
+{"q": "In which region was TLS 1.3 enabled for the ledger, and under which ticket?", "expected_ids": ["ev-0083"], "type": "paraphrase", "notes": "paraphrase of ledger TLS ticket"}
+{"q": "How many days of ledger logs does EU-WEST-2 keep?", "expected_ids": ["ev-0084"], "type": "paraphrase", "notes": "paraphrase of ledger retention"}
+{"q": "beacon worker pool threads AP-SOUTH-1", "expected_ids": ["ev-0091"], "type": "paraphrase", "notes": "keyword-style worker-pool question"}
+{"q": "What port do beacon health checks probe in US-EAST-1?", "expected_ids": ["ev-0092"], "type": "paraphrase", "notes": "paraphrase of beacon probe port"}
+{"q": "Which TLS version does the beacon endpoint run in US-EAST-1?", "expected_ids": ["ev-0093"], "type": "paraphrase", "notes": "paraphrase of beacon TLS upgrade"}
+{"q": "beacon log retention US-EAST-1", "expected_ids": ["ev-0094"], "type": "paraphrase", "notes": "keyword-style retention question"}
+{"q": "What is the current audit log retention for the vault?", "expected_ids": ["ev-0009"], "type": "contradiction", "notes": "newer supersedes 90-day vault note"}
+{"q": "What is the gateway upstream timeout set to now?", "expected_ids": ["ev-0019"], "type": "contradiction", "notes": "newer supersedes 30s timeout note"}
+{"q": "What is the current queue depth quota per tenant?", "expected_ids": ["ev-0029"], "type": "contradiction", "notes": "newer supersedes 10000-message quota"}
+{"q": "What is the shard replication factor now?", "expected_ids": ["ev-0039"], "type": "contradiction", "notes": "newer supersedes replication-factor-2 note"}
+{"q": "How often do service account passwords rotate now?", "expected_ids": ["ev-0049"], "type": "contradiction", "notes": "newer supersedes 90-day rotation policy"}
+{"q": "What is the ledger connection pool cap now?", "expected_ids": ["ev-0059"], "type": "contradiction", "notes": "newer supersedes 50-connection cap note"}
+{"q": "How often are beacon snapshots taken now?", "expected_ids": ["ev-0069"], "type": "contradiction", "notes": "newer supersedes 6-hour snapshot note"}
+{"q": "What compression does the proxy use now?", "expected_ids": ["ev-0079"], "type": "contradiction", "notes": "newer supersedes gzip level-6 note"}
+{"q": "What MFA methods does the admin console accept now?", "expected_ids": ["ev-0089"], "type": "contradiction", "notes": "newer supersedes TOTP-only MFA note"}
+{"q": "What is the current nova indexing batch size?", "expected_ids": ["ev-0099"], "type": "contradiction", "notes": "newer supersedes 500-document batch note"}
+{"q": "How did the relay cache eviction policy evolve?", "expected_ids": ["ev-0000", "ev-0005"], "type": "multisession", "notes": "spans LRU note and TTL change"}
+{"q": "How did the queue retry policy change?", "expected_ids": ["ev-0010", "ev-0015"], "type": "multisession", "notes": "spans fixed and exponential backoff notes"}
+{"q": "What happened to the vault backup window?", "expected_ids": ["ev-0020", "ev-0025"], "type": "multisession", "notes": "spans original and moved backup windows"}
+{"q": "How does the ledger index rebuild work now versus before?", "expected_ids": ["ev-0030", "ev-0035"], "type": "multisession", "notes": "spans full and incremental rebuild notes"}
+{"q": "Where do beacon alerts get delivered now and previously?", "expected_ids": ["ev-0040", "ev-0045"], "type": "multisession", "notes": "spans pager-only and channel alert notes"}
+{"q": "How did the proxy session timeout policy change?", "expected_ids": ["ev-0050", "ev-0055"], "type": "multisession", "notes": "spans fixed and idle-based timeout notes"}
+{"q": "How has shard rebalancing changed?", "expected_ids": ["ev-0060", "ev-0065"], "type": "multisession", "notes": "spans manual and automatic rebalance notes"}
+{"q": "What is the gateway DNS TTL now, and what was it before?", "expected_ids": ["ev-0070", "ev-0075"], "type": "multisession", "notes": "spans 300s and 60s TTL notes"}
+{"q": "How are broker logs shipped to the archive now versus before?", "expected_ids": ["ev-0080", "ev-0085"], "type": "multisession", "notes": "spans hourly and streaming log notes"}
+{"q": "How many root CAs does atlas client pinning use now?", "expected_ids": ["ev-0090", "ev-0095"], "type": "multisession", "notes": "spans single and dual root CA notes"}

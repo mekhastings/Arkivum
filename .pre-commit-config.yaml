@@ -1,0 +1,21 @@
+# Secret scanning: runs on every commit + push, in every client
+# (VSCode, OpenCode, Hermes all call the same git hooks — no per-tool setup).
+# Install once per clone:  pre-commit install --hook-type pre-commit --hook-type pre-push
+minimum_pre_commit_version: "4.6.0"
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  # Gitleaks: fast offline pattern scan of staged changes (blocks commit)
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+        args: ["--config=.gitleaks.toml", "--redact"]
+
+  # TruffleHog: live-credential verification on push (blocks push only on working creds)
+  - repo: https://github.com/trufflesecurity/trufflehog
+    rev: v3.100.0
+    hooks:
+      - id: trufflehog
+        args: ["--results=verified", "--fail"]
+        stages: [pre-push]

@@ -23,6 +23,7 @@ from .schema_migration import apply_schema_migration, repair_legacy_fts_triggers
 from .util import content_hash
 from .redaction import scrim_content
 from ark_memory.tiering import identify_content_type, get_tier_transition
+from ark_memory import embed_local  # WP-B1: safe at module level — embed_local lazy-loads fastembed inside _get_model
 
 # --- sanitization for FTS5 ---
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -77,8 +78,18 @@ _BREAKER_THRESHOLD = 5      # consecutive failures before the breaker opens
 _BREAKER_COOLDOWN = 60.0    # half-open probe interval
 _EMBED_DIM = int(os.getenv("ARK_EMBED_DIM", "768"))
 _ANN_TOP_K = 200            # candidate narrowing width
-_BACKFILL_CHUNK = 500       # rows per embed chunk (pacing under CPU quota)
+_BACKFILL_CHUNK = int(os.environ.get("ARK_BACKFILL_CHUNK", "500"))  # rows per embed chunk (pacing under CPU quota); env override WP-B3
+BACKFILL_SLEEP_S = float(os.environ.get("ARK_BACKFILL_SLEEP_S", "0.2"))  # inter-chunk pacing sleep; env override WP-B3
 _MAINT_INTERVAL = 900.0     # drain + vec resync + dedup scan every 15 min
+
+# WP-B1: local-first embedding routing (in-process fastembed, nomic-1.5-Q).
+# ARK_EMBED_MODE: auto = local try then remote fallback; local = local only
+# (fail -> None, remote never touched); remote = skip local entirely (legacy
+# behavior). Default "remote" = hybrid default OFF until promotion gates pass
+# (deliberate deviation from plan v4's "auto" PROPOSAL; recorded in build log).
+MODE = os.getenv("ARK_EMBED_MODE", "remote")
+LOCAL_TIMEOUT_S = float(os.environ.get("ARK_LOCAL_TIMEOUT_S", "10.0"))
+_LOCAL_SEM = asyncio.Semaphore(1)  # serialize ONNX inference (Arc/CPU-safe)
 
 # Phase 4: async dedup. Exact dup = sync hash lookup at retain (instant 200).
 # Near dup = async ANN scan; cosine above threshold + same namespace persists an
@@ -160,6 +171,9 @@ _feedback_seen: dict = {}  # (client_ip, memory_id, hour_bucket) -> hour; dedups
 # failed; warn once, stay BM25-only for the process lifetime).
 _VEC_TABLE = "memory_vec_idx"  # not "memory_vec": the v3 migration dropped that legacy name
 _vec_state = "unknown"
+# WP-C: embedding-space version gate. False => ANN disabled (BM25-only) until
+# an operator runs scripts/reindex_vectors.py; never auto-drops anything.
+_EMBED_GATE_OK = True
 _maintenance_task: Optional[asyncio.Task] = None
 _vacuum_task: Optional[asyncio.Task] = None
 # Set by retain after a committed write; wakes the maintenance loop early so
@@ -172,7 +186,7 @@ _maintenance_wake: Optional[asyncio.Event] = None
 _dedup_watermark: float = 0.0
 
 
-async def embed_texts(texts: list) -> Optional[list]:
+async def embed_texts(texts: list, leg: str = "query") -> Optional[list]:
     """Embed via ARK_EMBEDDING_URL using the OpenAI-compatible
     POST /v1/embeddings (llama-swap/llama-server native; the model field
     names the swapsycl alias, e.g. ARK_EMBED_MODEL).
@@ -182,6 +196,10 @@ async def embed_texts(texts: list) -> Optional[list]:
     per attempt, opens after _BREAKER_THRESHOLD consecutive failures,
     half-open probe every _BREAKER_COOLDOWN seconds (no fast-fail on the
     first cold call).
+
+    leg: "query" (recall path, search_query: prefix) or "passage"
+    (ingest/backfill, search_document: prefix); prefixes+L2 norm owned by
+    embed_local.
     """
     global _embed_client
     if not texts:
@@ -189,6 +207,32 @@ async def embed_texts(texts: list) -> Optional[list]:
     now = time.monotonic()
     if _embed_state["failures"] >= _BREAKER_THRESHOLD and now < _embed_state["open_until"]:
         return None  # breaker open
+    # WP-B1: local-first leg. Timeout-guarded + serialized; on any failure
+    # fall through to the remote path. WP-B2: the local fail counts exactly
+    # ONE toward the breaker (all modes); local success heals to zero.
+    if MODE in ("auto", "local"):
+        try:
+            async with _LOCAL_SEM:
+                # WP-D1: leg split — embed_local owns prefixes + L2 norm.
+                embed_fn = embed_local.embed_passages if leg == "passage" else embed_local.embed_queries
+                vecs = await asyncio.wait_for(
+                    asyncio.to_thread(embed_fn, texts),
+                    LOCAL_TIMEOUT_S,
+                )
+            # WP-B2 row 1: local success heals the breaker (parity with the
+            # remote success reset below).
+            _embed_state["failures"] = 0
+            _embed_state["open_until"] = 0.0
+            return vecs
+        except Exception as exc:
+            logging.warning("embed local fail mode=%s err=%s", MODE, exc)
+            # WP-B2 row 2: a local fail counts exactly ONE toward the breaker
+            # in ALL modes -- the fail is real even when no remote is tried.
+            _embed_state["failures"] += 1
+            if _embed_state["failures"] >= _BREAKER_THRESHOLD:
+                _embed_state["open_until"] = time.monotonic() + _BREAKER_COOLDOWN
+            if MODE == "local":
+                return None  # local-only mode: never touch remote
     try:
         import httpx
     except ImportError:
@@ -324,11 +368,74 @@ async def _vec_ext_load(db) -> bool:
         return False
 
 
+def _active_embed_identity() -> tuple:
+    """WP-C: (model_id, dim, prefix_scheme, normalize) of the ACTIVE embed
+    backend. Deviation from plan v4's pinned tuple (embed_local.model_id(),...):
+    with hybrid default OFF (MODE=remote) the live vector space is the remote
+    model's, so the gate identity must reflect the active backend or
+    default-remote deployments would silently mix nomic queries against
+    remote vectors (never-mix-vector-spaces guardrail)."""
+    if MODE in ("auto", "local"):
+        return (embed_local.model_id(), embed_local.DIM, "search_document:+search_query:", "l2")
+    return (f"remote:{_EMBED_MODEL}", _EMBED_DIM, "none", "l2-app")
+
+
+def _read_embed_meta(db_path: str):
+    """Sync read of the single embed_meta row -> tuple or None (missing table/empty)."""
+    import sqlite3
+    try:
+        con = sqlite3.connect(db_path)
+        try:
+            cur = con.execute("SELECT model_id, dim, prefix_scheme, normalize FROM embed_meta")
+            row = cur.fetchone()
+        finally:
+            con.close()
+    except Exception:
+        return None
+    return tuple(row) if row else None
+
+
+def _seed_embed_meta(db_path: str, ident: tuple) -> None:
+    """WP-C: upsert one embed_meta row (unix ts) with the active identity."""
+    import sqlite3
+    from ark_memory.db import now_ts
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute(
+            "INSERT INTO embed_meta(model_id, dim, prefix_scheme, normalize, updated_at)"
+            " VALUES (?,?,?,?,?) ON CONFLICT(model_id) DO UPDATE SET"
+            " dim=excluded.dim, prefix_scheme=excluded.prefix_scheme,"
+            " normalize=excluded.normalize, updated_at=excluded.updated_at",
+            (*ident, now_ts()),
+        )
+        con.commit()
+    finally:
+        con.close()
+
+
+async def _embed_gate_check(db_path: str) -> None:
+    """WP-C: embedding-space version gate -- mismatch disables ANN (BM25-only
+    serving) until an operator reindexes; NEVER auto-drops. First boot on
+    a DB with no embed_meta row seeds the current identity (logged). Factored
+    out of lifespan so tests can drive it directly."""
+    global _EMBED_GATE_OK
+    cur_id = _active_embed_identity()
+    stored_id = await asyncio.to_thread(_read_embed_meta, db_path)
+    if stored_id is None:
+        await asyncio.to_thread(_seed_embed_meta, db_path, cur_id)
+        logging.info("embed_meta seeded with active embed identity: %s", cur_id[0])
+    elif stored_id != cur_id:
+        _EMBED_GATE_OK = False
+        logging.warning("embed model/dim mismatch — ANN disabled until reindex")
+
+
 async def _ensure_vec_table(db) -> bool:
     """Create the vec0 virtual table if missing. Extension-dependent, so it
     is never part of SCHEMA or the migration -- lifespan and lazy callers
     create it. Returns False when the extension cannot load or the existing
     table's dimension does not match ARK_EMBED_DIM (degraded BM25-only)."""
+    if not _EMBED_GATE_OK:
+        return False  # WP-C: space mismatch — ANN disabled until operator reindex
     if not await _vec_ext_load(db):
         return False
     cur = await db.execute(
@@ -448,6 +555,11 @@ async def _ann_search(db, qvec: list, k: int) -> list:
     return [by_rowid[rid] for rid in rowids if rid in by_rowid]
 
 
+async def _backfill_sleep(s: float):
+    """WP-B3 test seam: single owner of the inter-chunk pacing sleep."""
+    await asyncio.sleep(s)
+
+
 async def _drain_and_backfill() -> bool:
     """Embed rows lacking vectors: drain ann_index_pending (retain enqueues
     here; write path never embeds), then a restart-safe vec IS NULL scan in
@@ -493,7 +605,7 @@ async def _drain_and_backfill() -> bool:
         pending = await cur.fetchall()
         for start in range(0, len(pending), _BACKFILL_CHUNK):
             chunk = pending[start : start + _BACKFILL_CHUNK]
-            vecs = await embed_texts([r["content"] for r in chunk])
+            vecs = await embed_texts([r["content"] for r in chunk], leg="passage")
             if vecs is None:
                 break  # breaker open; retry next cycle
             for r, vec in zip(chunk, vecs):
@@ -506,7 +618,7 @@ async def _drain_and_backfill() -> bool:
             await db.execute(f"DELETE FROM ann_index_pending WHERE id IN ({ph})", ids)
             await db.commit()
             wrote = True
-            await asyncio.sleep(0.2)
+            await _backfill_sleep(BACKFILL_SLEEP_S)
         # 2) restart-safe backfill: anything still missing a vector
         # (superseded AND tombstoned rows are skipped -- embedding them burns
         # the embedder budget for rows no read path can surface).
@@ -521,14 +633,14 @@ async def _drain_and_backfill() -> bool:
             rows = await cur.fetchall()
             if not rows:
                 break
-            vecs = await embed_texts([r["content"] for r in rows])
+            vecs = await embed_texts([r["content"] for r in rows], leg="passage")
             if vecs is None:
                 break
             for r, vec in zip(rows, vecs):
                 await db.execute("UPDATE memories SET vec = ? WHERE id = ?", (_vec_to_blob(vec), r["id"]))
             await db.commit()
             wrote = True
-            await asyncio.sleep(0.2)
+            await _backfill_sleep(BACKFILL_SLEEP_S)
         return wrote
     finally:
         await db.close()
@@ -846,7 +958,7 @@ async def get_db():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # type: ignore
-    global _keepalive, _maintenance_task, _vacuum_task, _embed_client, _maintenance_wake, _dedup_watermark
+    global _keepalive, _maintenance_task, _vacuum_task, _embed_client, _maintenance_wake, _dedup_watermark, _EMBED_GATE_OK
     db_path = get_db_path()
     if not db_path.startswith("file:"):
         # Fresh file DBs need SCHEMA before migrations run (guarded ALTERs
@@ -865,6 +977,11 @@ async def lifespan(app: FastAPI):  # type: ignore
         repaired = await asyncio.to_thread(repair_legacy_fts_triggers, db_path)
         if repaired:
             logging.warning("repaired legacy FTS triggers: %s", ", ".join(repaired))
+        # WP-C: embedding-space version gate -- on mismatch this disables ANN
+        # (BM25-only serving) until an operator reindexes; NEVER auto-drops.
+        # The gate check itself lives in _embed_gate_check (seeds embed_meta
+        # on first boot, flips _EMBED_GATE_OK off on mismatch).
+        await _embed_gate_check(db_path)
         # Phase 1 (v4.2): create + resync the sqlite-vec table from existing
         # vectors, then keep it fresh (drain ann_index_pending + backfill every
         # 15 min; resync on drift).
@@ -1230,6 +1347,12 @@ async def recall(
     if not await cur.fetchone():
         await _log_recall_hits(db, results, mem_cols)
         return {"results": results, "low_confidence": False}
+    # Reviewer note (merge-with-fixes #2): cross-space protection is at
+    # boot-gate granularity (embed_meta identity mismatch disables ANN DB-wide),
+    # NOT per-record. A query vector is trusted to match stored vec blobs
+    # whenever the gate is open; manual DB surgery or a partial migration
+    # outside the gate flow could mix spaces. Remedy is the operator reindex
+    # (scripts/reindex_vectors.py), not a runtime per-row check (deferred).
     vecs = await embed_texts([q])
     if vecs is None:
         # Embedder down / breaker open: BM25-only with explicit degraded flag.
@@ -1276,6 +1399,7 @@ async def recall(
                 merged[r["id"]] = {"row": r, "bm25": None, "sim": sim}
             else:
                 entry["sim"] = sim
+    # D2 NOTE [UNVERIFIED]: alpha=0.5 / min_sim=0.3 + MERGE 0.97/0.85/SCAN_K4 fixture-tuned old space — re-derive on nomic before trusting merge_suggestions; NO code change v1.
     # Min-max normalization over the merged candidate set, then weighted
     # fusion with importance boost: (alpha*vec + (1-alpha)*bm25) * (1 + 2*imp),
     # then WP-G recency decay and tier multiplier (see fusion loop below).

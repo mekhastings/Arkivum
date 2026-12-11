@@ -143,6 +143,12 @@ Kind `digest`, tier `working`, TTL 7 days (`ARK_DIGEST_TTL` overrides); spools o
 
 When asserting infrastructure facts in output or docs, cite the memory id recalled.
 
+## Server-side: local hybrid embedding (opt-in)
+
+The memory server can embed with a **local in-process model** for the ANN leg of recall. It is **opt-in** — the code default stays `ARK_EMBED_MODE=remote` (legacy HTTP embedder). Server env: `ARK_EMBED_MODE` (`remote` | `auto` = local-first with remote fallback | `local`), `ARK_EMBED_LOCAL_MODEL` (pin `nomic-ai/nomic-embed-text-v1.5-Q`, 768-dim int8 CPU onnxruntime), `ARK_LOCAL_TIMEOUT_S` (10.0), `ARK_BACKFILL_CHUNK` (500), `ARK_BACKFILL_SLEEP_S` (0.2), `ARK_REINDEX_WALL_S` (3600). Measured: hybrid recall@5 0.983 vs BM25-only 0.183 (phase 7, seed 42, N=60 — `docs/ranking-eval-phase7-local.log`).
+
+On a model/dim mismatch the server serves BM25-only until an operator reindexes (the `embed_meta` gate never auto-drops). Reindex one-liner: stop the service, `python scripts/reindex_vectors.py --dry-run` then `--yes`. Caveats: serialized local leg (plan QPS), the timeout does not cancel the worker thread, check `MemoryMax=600M` headroom before enabling `auto`; default-on promotion remains gated on open blockers.
+
 ## Tools
 
 - REST: `http://127.0.0.1:8765/api/recall`, `/api/retain`, `/api/graph/ego?center=...&hops=2&limit=80`, `/healthz`, `/mcp`

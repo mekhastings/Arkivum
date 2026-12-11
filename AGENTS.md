@@ -67,6 +67,7 @@ python -m ark_memory.hook --prompt "$USER_PROMPT"
 |---|---|---|
 | `ARK_MEMORY_URL` | `http://127.0.0.1:8765` | Memory server base URL for hook/MCP/REST clients; set to the server's URL when remote. |
 | `ARK_EMBEDDING_URL` | server-side default (BM25-only if unset) | OpenAI-protocol `/v1/embeddings` endpoint for vector recall. |
+| `ARK_EMBED_MODE` | `remote` | Server-side embedding mode: `remote` / `auto` / `local` — see "Local hybrid embedding" below. |
 | `ARK_DB` | `./memory.db` | Direct SQLite path (server-side; same-box/tests only). |
 | `ARK_DATA_DIR` | server deployment dir | Server data directory holding `memory.db`, scratch, venv. |
 | `ARK_API_KEY` | empty (open mode) | `X-API-Key` / `Authorization: Bearer` secret; required when the server enforces keys. |
@@ -79,6 +80,18 @@ export ARK_API_KEY=<shared secret>   # only if the server enforces keys
 export ARK_DATA_DIR=<server data dir>
 export ARK_EMBEDDING_URL=http://127.0.0.1:8080/v1/embeddings
 ```
+
+## Local hybrid embedding (opt-in)
+
+The server can embed with a **local in-process model** for the ANN leg of recall. **Opt-in** — the code default stays `ARK_EMBED_MODE=remote` (legacy HTTP embedder).
+
+- `ARK_EMBED_MODE`: `remote` (default) | `auto` (local fastembed first, remote fallback on failure/timeout) | `local` (local only).
+- Model pin `nomic-ai/nomic-embed-text-v1.5-Q` (768-dim, int8 quantized, CPU onnxruntime); override `ARK_EMBED_LOCAL_MODEL`. Tunables: `ARK_LOCAL_TIMEOUT_S` (10.0), `ARK_BACKFILL_CHUNK` (500), `ARK_BACKFILL_SLEEP_S` (0.2), `ARK_REINDEX_WALL_S` (3600). Deps: `fastembed==0.9.1` + `onnxruntime` (pyproject pins; the `<1.33` ceiling is a cp314 deviation).
+- Measured (`docs/ranking-eval-phase7-local.log`, phase 7, seed 42, N=60): hybrid recall@5 **0.983** vs BM25-only **0.183** (delta +0.80), peak RSS 417MB, offline re-run proven; one known hard-case miss documented in the log. Eval: `python scripts/eval_recall.py --k 5 --n 60 --seed 42`.
+
+**Version gate:** the active embedding identity lives in the `embed_meta` table; a model/dim mismatch at boot disables ANN (BM25-only serving, warning `embed model/dim mismatch — ANN disabled until reindex`) and never auto-drops. Recovery: stop the service, `python scripts/reindex_vectors.py --dry-run` then `--yes` (exit 0/2/1; a re-run converges, not resumes; pending merge_suggestions are dismissed). Details: `docs/record_schema.md`, "Embed model pin" section.
+
+**Caveats:** the local leg is serialized (semaphore 1; OMP/ORT threads capped at 2) — plan QPS before enabling on shared boxes; the timeout does NOT cancel the underlying thread (bounded drain is a known limitation); same-dim model swaps still require an operator reindex (the resync check is count-only); do not enable `auto` on the memory server without checking `MemoryMax` headroom (current 600M cap vs 417MB measured peak is tight — a unit `MemoryMax` review is a separate open gate). Default-on promotion remains gated on open promotion blockers (ROC retune, bounded drain, OOM policy, QPS/SLO validation) even though the eval passed — hybrid stays opt-in in this release.
 
 ## Tools
 

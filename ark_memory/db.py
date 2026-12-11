@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS migration_audit (
   count INTEGER NOT NULL,
   success INTEGER NOT NULL
 );
+-- WP-C: embedding-space version pin. One row records the identity of the
+-- embedding backend that produced the current memories.vec blobs; the
+-- startup gate in app.py compares it against the ACTIVE backend and
+-- disables ANN (BM25-only) on mismatch until an operator reindexes
+-- (scripts/reindex_vectors.py). Never auto-drops anything.
+CREATE TABLE IF NOT EXISTS embed_meta(model_id TEXT PRIMARY KEY, dim INTEGER NOT NULL, prefix_scheme TEXT NOT NULL, normalize TEXT NOT NULL, updated_at INTEGER NOT NULL);
 """
 
 async def init_db(db_path: str | Path) -> aiosqlite.Connection:  # type: ignore[no-any-unimported]
