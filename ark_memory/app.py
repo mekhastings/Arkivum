@@ -1237,6 +1237,10 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
     # Ignored values are logged, and the actually-stored tier is returned in
     # the response (additive field; legacy shape preserved).
     client_tier = req.tier
+    # WP1: capture what the client asked for BEFORE gating/adjustment, so the
+    # responses can surface tier_visibility additively (requested_tier /
+    # tier_adjusted) without changing storage or gating behavior.
+    tier_requested = client_tier.value if client_tier is not None else None
     if client_tier is not None and client_tier.value in ("core", "procedural", "learned"):
         logging.info(
             "retain: ignoring client tier=%s (server-gated; use kind=core/procedural, "
@@ -1279,8 +1283,14 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
         dup = await cur_d.fetchone()
         if dup is not None:
             # additive "tier"/"redacted": stored tier of the existing row and
-            # whether THIS request carried scrimmable secrets.
-            return 200, {"status": "duplicate", "id": dup["id"], "duplicate": True, "tier": dup["tier"], "redacted": redacted}
+            # whether THIS request carried scrimmable secrets. WP1: also
+            # additive requested_tier/tier_adjusted vs the existing row's tier.
+            return 200, {
+                "status": "duplicate", "id": dup["id"], "duplicate": True,
+                "tier": dup["tier"], "redacted": redacted,
+                "requested_tier": tier_requested,
+                "tier_adjusted": bool(tier_requested and tier_requested != dup["tier"]),
+            }
     # Phase 2 provenance-lite: client-declared harness label, verbatim.
     if "harness" in mem_cols and req.harness is not None:
         cols += ",harness"
@@ -1302,7 +1312,14 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
         await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))
     # additive "tier"/"redacted": stored tier and whether secrets were scrirmed
     # (legacy {id, duplicate} shape preserved by the single endpoint below).
-    return 201, {"status": "created", "id": mid, "duplicate": False, "tier": target_tier, "redacted": redacted}
+    # WP1: additive requested_tier/tier_adjusted -- lets a client tell whether
+    # its requested tier was honored or server-adjusted (gate/policy/absent).
+    return 201, {
+        "status": "created", "id": mid, "duplicate": False,
+        "tier": target_tier, "redacted": redacted,
+        "requested_tier": tier_requested,
+        "tier_adjusted": bool(tier_requested and tier_requested != target_tier),
+    }
 
 
 @app.post("/api/retain", dependencies=[Depends(require_api_key)])

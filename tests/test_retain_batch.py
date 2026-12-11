@@ -236,12 +236,13 @@ async def test_single_retain_shape_unchanged(env_db):
         body = _item("single shape contract row")
         r1 = await ac.post("/api/retain", json=body)
         assert r1.status_code == 201
-        assert set(r1.json()) == {"id", "duplicate", "tier", "redacted"}
+        # WP1 additive: requested_tier/tier_adjusted join the legacy shape
+        assert set(r1.json()) == {"id", "duplicate", "tier", "redacted", "requested_tier", "tier_adjusted"}
         assert r1.json()["duplicate"] is False
 
         r2 = await ac.post("/api/retain", json=body)
         assert r2.status_code == 200
-        assert set(r2.json()) == {"id", "duplicate", "tier", "redacted"}
+        assert set(r2.json()) == {"id", "duplicate", "tier", "redacted", "requested_tier", "tier_adjusted"}
         assert r2.json()["duplicate"] is True
         assert r2.json()["id"] == r1.json()["id"]
 
