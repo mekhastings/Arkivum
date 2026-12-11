@@ -12,7 +12,7 @@ from typing import Optional
 
 import asyncio
 import aiosqlite
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -997,7 +997,23 @@ async def lifespan(app: FastAPI):  # type: ignore
         _dedup_watermark = 0.0
         _maintenance_task = asyncio.create_task(_ann_maintenance_loop())
         _vacuum_task = asyncio.create_task(_vacuum_maintenance_loop())
-    yield
+    # mcp 2.x: streamable_http_app() starts its session-manager task group
+    # inside the mounted Starlette app's OWN lifespan; FastAPI app.mount()
+    # never runs mounted-app lifespans, so every POST /mcp/ would 500 with
+    # "Task group is not initialized. Make sure to use run()." Enter those
+    # lifespans here explicitly (found live 2026-12-11: /mcp 500 on server).
+    _mcp_stack = AsyncExitStack()
+    for _mcp_app in (globals().get("_mcp_http"), globals().get("_mcp_sse2")):
+        if _mcp_app is None:
+            continue
+        try:
+            await _mcp_stack.enter_async_context(_mcp_app.router.lifespan_context(_mcp_app))
+        except Exception as exc:
+            logging.warning("mcp app lifespan entry failed: %s", exc)
+    try:
+        yield
+    finally:
+        await _mcp_stack.aclose()
     for task_attr in ("_maintenance_task", "_vacuum_task"):
         task = globals()[task_attr]
         if task is not None:
