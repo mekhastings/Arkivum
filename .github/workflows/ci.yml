@@ -65,18 +65,20 @@ jobs:
           ls -ld ${INSTALL_DIR} 2>&1 | head -5
           echo "=== rsync code ==="
           sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ ${INSTALL_DIR}/ || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ ${INSTALL_DIR}/ || cp -a . ${INSTALL_DIR}/ || true
+          sudo -n chown -R "$SERVICE_USER" ${INSTALL_DIR} || true
+          sudo -n chown -R "$SERVICE_USER" ${BACKUP_DIR} || true
           ls -l ${INSTALL_DIR}/ark_memory/app.py 2>&1 | head -5
           echo "=== create venv (clear old to avoid 203) ==="
-          rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || sudo -n rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || true
+          sudo -n rm -rf ${INSTALL_DIR}/.venv || rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || sudo -n rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || true
           # try system python3.12 first (stable /usr/bin), fallback to setup-python
           if command -v python3.12 >/dev/null 2>&1; then PY=python3.12; else PY=python; fi
           echo "using PY=$PY $($PY --version)"
-          $PY -m venv --copies ${INSTALL_DIR}/.venv || $PY -m venv ${INSTALL_DIR}/.venv
+          sudo -n -u "$SERVICE_USER" $PY -m venv --copies ${INSTALL_DIR}/.venv || sudo -n -u "$SERVICE_USER" $PY -m venv ${INSTALL_DIR}/.venv || $PY -m venv --copies ${INSTALL_DIR}/.venv || $PY -m venv ${INSTALL_DIR}/.venv
           ls -l ${INSTALL_DIR}/.venv/bin/python* 2>&1 | head -5
           echo "python real $(readlink -f ${INSTALL_DIR}/.venv/bin/python); is copy? $(test -L ${INSTALL_DIR}/.venv/bin/python && echo symlink || echo copy)"
           # if still symlink to toolcache, copy binary to make it self-contained for systemd NoNewPrivileges
-          if test -L ${INSTALL_DIR}/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f ${INSTALL_DIR}/.venv/bin/python) /tmp/pybin && cp /tmp/pybin ${INSTALL_DIR}/.venv/bin/python3.11.real && ln -sf python3.11.real ${INSTALL_DIR}/.venv/bin/python || true; fi
-          ${INSTALL_DIR}/.venv/bin/pip install -e ${INSTALL_DIR}
+          if test -L ${INSTALL_DIR}/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f ${INSTALL_DIR}/.venv/bin/python) /tmp/pybin && sudo -n cp /tmp/pybin ${INSTALL_DIR}/.venv/bin/python3.11.real && sudo -n ln -sf python3.11.real ${INSTALL_DIR}/.venv/bin/python || true; fi
+          sudo -n -u "$SERVICE_USER" ${INSTALL_DIR}/.venv/bin/pip install -e ${INSTALL_DIR} || ${INSTALL_DIR}/.venv/bin/pip install -e ${INSTALL_DIR}
           ls -lh ${INSTALL_DIR}/.venv/bin/uvicorn ${INSTALL_DIR}/.venv/bin/python* 2>&1 | head -10
           echo "=== test venv ==="
           ${INSTALL_DIR}/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
