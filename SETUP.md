@@ -11,6 +11,7 @@
 |---|---|---|---|
 | `ARK_MEMORY_URL` | `http://127.0.0.1:8765` | clients | Memory server base URL for hook/MCP/REST; set to the server's URL when remote. |
 | `ARK_EMBEDDING_URL` | unset (BM25-only fallback) | server | OpenAI-protocol `/v1/embeddings` endpoint override for vector recall. |
+| `ARK_EMBED_MODE` | `remote` | server | Embedding mode: `remote` (legacy HTTP embedder) / `auto` (local first, remote fallback) / `local` (local only) — see "Optional: local hybrid embedding" below. |
 | `ARK_DB` | `./memory.db` | server/tests | Direct SQLite path (skips the HTTP hop). |
 | `ARK_DATA_DIR` | server deployment dir | server/CI | Data directory holding `memory.db`, scratch, venv. |
 | `ARK_API_KEY` | empty (open mode) | server + clients | `X-API-Key` secret; see "Manual step 1" below. |
@@ -31,6 +32,57 @@ two short manual steps that remain: the API-key enforcement flip and housekeepin
   `ARK_EMBED_MODEL` names the alias). The circuit breaker falls back to BM25-only
   if the embedder is cold or unreachable; `ARK_EMBEDDING_URL` is only needed to
   override the default.
+
+## Optional: local hybrid embedding (opt-in, measured)
+
+The server supports an **in-process local embedding model** for the ANN leg of
+recall. It is **opt-in**: the code default stays `ARK_EMBED_MODE=remote` (the
+remote llama-swap embedder above).
+
+- `ARK_EMBED_MODE`: `remote` (default, legacy HTTP embedder) | `auto` (local
+  fastembed first, remote fallback on failure/timeout) | `local` (local only).
+- Model pin `nomic-ai/nomic-embed-text-v1.5-Q` (768-dim, int8 quantized, CPU
+  onnxruntime); override with `ARK_EMBED_LOCAL_MODEL`.
+- Tunables: `ARK_LOCAL_TIMEOUT_S` (default 10.0), `ARK_BACKFILL_CHUNK` (500),
+  `ARK_BACKFILL_SLEEP_S` (0.2).
+- Deps pinned in `pyproject.toml`: `fastembed==0.9.1` + `onnxruntime` (the
+  `<1.33` ceiling is a cp314 deviation — PyPI publishes no cp314 onnxruntime
+  `<1.24`).
+- Measured (`docs/ranking-eval-phase7-local.log`, phase 7, seed 42, N=60,
+  `python scripts/eval_recall.py --k 5 --n 60 --seed 42`): hybrid recall@5
+  **0.983** vs BM25-only **0.183** (delta +0.80); peak RSS **417MB**; one
+  known hard-case miss documented in the log; offline re-run proven.
+
+### Version gate + reindex runbook
+
+The active embedding identity (model/dim/prefix/normalize) is stored in the
+`embed_meta` table. On boot, a model/dim mismatch **disables ANN** (BM25-only
+serving; warning log `embed model/dim mismatch — ANN disabled until reindex`)
+and **never auto-drops** anything. Recovery:
+
+```bash
+sudo systemctl stop ark-memory.service
+python scripts/reindex_vectors.py --dry-run   # planned counts, no writes
+python scripts/reindex_vectors.py --yes       # full reindex
+sudo systemctl start ark-memory.service
+```
+
+Exit codes: 0 ok / 2 usage refusal / 1 wall-budget abort (`ARK_REINDEX_WALL_S`,
+default 3600s — size it for the full pass on large DBs). Abort semantics:
+committed batches stay, but a re-run **converges, not resumes** (requeue picks
+vec-IS-NULL live rows only). Reindex also dismisses pending
+`merge_suggestions`. Same-dim model swaps still require this operator reindex
+(the resync check is count-only). Details: `docs/record_schema.md`,
+"Embed model pin" section.
+
+**Before enabling `auto` on the memory server:** the local leg is serialized
+(semaphore 1; OMP/ORT threads capped at 2) — plan QPS before enabling on
+shared boxes — and the timeout does not cancel the underlying thread (bounded
+drain is a known limitation). Check `MemoryMax` headroom first: the unit caps
+at 600M and the measured 417MB peak leaves limited room, so a `MemoryMax`
+review is a separate open gate. Promotion to default-on remains gated on the
+open promotion blockers (ROC retune, bounded drain, OOM policy, QPS/SLO
+validation) even though the eval passed — hybrid stays opt-in in this release.
 
 ## Automated deploy pipeline (no manual restarts for code)
 

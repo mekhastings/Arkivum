@@ -121,6 +121,29 @@ python -m ark_memory.mcp --http --port 8766  # http://localhost:8766/mcp
 | `ARK_DB` | `./memory.db` | Direct SQLite path (same-box/tests only; skips the HTTP hop). |
 | `ARK_DATA_DIR` | server deployment dir | Server data directory holding `memory.db`, scratch, venv. |
 | `ARK_API_KEY` | empty (open mode) | `X-API-Key` / `Authorization: Bearer` secret; required when the server enforces keys. |
+| `ARK_EMBED_MODE` | `remote` | Server-side embedding mode: `remote` / `auto` / `local` — see "Optional: local hybrid embedding" below. |
+
+---
+
+### Optional: local hybrid embedding (opt-in)
+
+The server can embed with a **local in-process model** for the ANN leg of recall — **opt-in**; the code default stays `ARK_EMBED_MODE=remote` (legacy HTTP embedder).
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `ARK_EMBED_MODE` | `remote` | `remote` = legacy HTTP embedder; `auto` = local fastembed first, remote fallback on failure/timeout; `local` = local only. |
+| `ARK_EMBED_LOCAL_MODEL` | `nomic-ai/nomic-embed-text-v1.5-Q` | Model pin (768-dim, int8 quantized, CPU onnxruntime). |
+| `ARK_LOCAL_TIMEOUT_S` | `10.0` | Per-call local embed timeout. |
+| `ARK_BACKFILL_CHUNK` / `ARK_BACKFILL_SLEEP_S` | `500` / `0.2` | Backfill pacing (rows per chunk / inter-chunk sleep). |
+| `ARK_REINDEX_WALL_S` | `3600` | Wall budget for `scripts/reindex_vectors.py`. |
+
+Deps pinned in `pyproject.toml`: `fastembed==0.9.1` + CPU `onnxruntime` (the `<1.33` ceiling is a cp314 deviation — PyPI publishes no cp314 onnxruntime `<1.24`).
+
+**Measured** — `docs/ranking-eval-phase7-local.log` (phase 7, seed 42, N=60, `python scripts/eval_recall.py --k 5 --n 60 --seed 42`): hybrid recall@5 **0.983** vs BM25-only **0.183** (delta +0.80), peak RSS **417MB**, offline re-run proven; one known hard-case miss is documented in the log.
+
+**Version gate + recovery:** the active embedding identity lives in the `embed_meta` table; a model/dim mismatch at boot disables ANN (BM25-only serving, warning `embed model/dim mismatch — ANN disabled until reindex`) and **never auto-drops**. Recovery: stop the service, run `python scripts/reindex_vectors.py --dry-run` then `--yes` (exit 0 ok / 2 usage refusal / 1 wall-budget abort; a re-run converges, not resumes; pending `merge_suggestions` are dismissed). Details: `docs/record_schema.md`, "Embed model pin" section.
+
+**Caveats:** the local leg is serialized (semaphore 1; OMP/ORT threads capped at 2) — plan QPS before enabling on shared boxes; the timeout does not cancel the underlying thread (bounded drain is a known limitation); same-dim model swaps still require an operator reindex (the resync check is count-only); do not enable `auto` on the memory server without checking `MemoryMax` headroom (current 600M cap vs 417MB measured peak is tight — a unit `MemoryMax` review is a separate open gate). Default-on promotion remains gated on open promotion blockers (ROC retune, bounded drain, OOM policy, QPS/SLO validation) even though the eval passed — hybrid stays opt-in in this release.
 
 ---
 

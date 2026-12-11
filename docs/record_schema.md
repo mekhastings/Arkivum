@@ -304,3 +304,78 @@ client retain (POST /api/retain | /api/retain_batch)
 4. All other plan-listed fields (id, tier, namespace, agent, harness, kind,
    content, importance, timestamps, deleted_at, superseded_by, vec) exist as
    claimed; no invented fields were found, and none were missing.
+
+---
+
+## Embed model pin + dim + prefix scheme + normalize + reindex date
+
+**WP-C (local-embed build): embedding-space version pin + startup gate.**
+The vector space in `memories.vec` is only comparable across rows when every
+blob was produced by the *same* embedding backend (same model, dim, query/
+passage prefixes, normalization). Same-dim model swaps are invisible to the
+count-only `_vec_needs_resync`, so the space identity is pinned explicitly.
+
+### `embed_meta` table (base SCHEMA; `ark_memory/db.py`)
+
+```sql
+CREATE TABLE IF NOT EXISTS embed_meta(model_id TEXT PRIMARY KEY, dim INTEGER NOT NULL, prefix_scheme TEXT NOT NULL, normalize TEXT NOT NULL, updated_at INTEGER NOT NULL);
+```
+
+Single logical row: the identity of the backend that produced the current
+`memories.vec` blobs. Written at startup by `app._seed_embed_meta` (first
+boot only) and by `scripts/reindex_vectors.py` after a successful reindex.
+
+### Current pins
+
+| Field | Value | Source |
+|---|---|---|
+| model (local) | `nomic-ai/nomic-embed-text-v1.5-Q` (env `ARK_EMBED_LOCAL_MODEL`) | `embed_local.model_id()` |
+| dim (local) | `768` | `embed_local.DIM` |
+| prefix scheme (local) | `"search_document: "` / `"search_query: "` (exact, trailing space); recorded joined as `search_document:+search_query:` | `embed_local.PASSAGE_PREFIX` / `QUERY_PREFIX`; prefixes applied inside `embed_local.embed_passages`/`embed_queries` — callers pass RAW text |
+| normalize (local) | `l2` (inside `embed_local._l2_normalize`) | `embed_local.py` |
+| identity (remote, `MODE=remote` default) | `remote:<ARK_EMBED_MODEL>` (default `embeddinggemma-300m-Q4_0`), dim `ARK_EMBED_DIM` (768), prefix scheme `none`, normalize `l2-app` | `app._active_embed_identity` |
+
+The gate identity reflects the **active** backend (`app._active_embed_identity`,
+`ark_memory/app.py`): with hybrid default OFF (`ARK_EMBED_MODE=remote`, the
+default) the live vector space is the remote model's, so pinning the local
+nomic identity would let default-remote deployments silently mix nomic
+queries against remote vectors (never-mix-vector-spaces guardrail).
+
+### Gate semantics (startup)
+
+`app._embed_gate_check(db_path)` runs in `lifespan` after the FTS-trigger
+repair and before the vec bootstrap:
+
+- **No `embed_meta` row** (first boot on this DB): seeds the row with the
+  active identity (logged at INFO). Gate stays open.
+- **Stored identity == active identity**: no-op, gate open.
+- **Stored identity != active identity**: sets `app._EMBED_GATE_OK = False`
+  and logs `embed model/dim mismatch — ANN disabled until reindex` (verbatim,
+  em dash). ANN is then **disabled, never dropped**: `_ensure_vec_table`
+  (the chokepoint used by `_sync_vec_table`/`_ann_search`/`_vec_needs_resync`)
+  returns `False` while the gate is closed, so recall serves BM25-only, the
+  vec0 index is left untouched, and nothing is deleted. Recovery is exactly
+  one operator action: `python scripts/reindex_vectors.py --yes`.
+
+### Reindex CLI + suggestion invalidation
+
+`scripts/reindex_vectors.py` (operator-only; `--yes` required, `--dry-run`
+for counts, `--batch-size`, `--model`, `ARK_REINDEX_WALL_S` budget default
+3600s) drops the vec0 index, clears `memories.vec`, requeues live rows
+(`vec IS NULL AND superseded_by IS NULL AND deleted_at IS NULL`, mirroring
+`_sync_vec_table` exclusions), re-embeds in committed batches, upserts the
+LOCAL identity into `embed_meta`, and invalidates stale advisories:
+
+```sql
+UPDATE merge_suggestions SET status='invalidated' WHERE status='pending';
+```
+
+**Schema caveat:** the v3 `merge_suggestions.status` CHECK
+(`('pending','merged','dismissed')`, `schema_migration.py:55`) rejects
+`'invalidated'`, so the script falls back to the schema-legal
+`status='dismissed'` for pending rows (logged warning) until a future
+migration widens the CHECK. `merged`/`dismissed` rows are never touched.
+
+### Reindex date
+
+- reindex date: \<fill after operator run\>

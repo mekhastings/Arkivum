@@ -13,6 +13,13 @@ dependencies = [
   "anyio>=4.3",
   "mcp>=2.1",
   "sqlite-vec>=0.1.9",
+  # WP-E0 local-embed pins (fastembed + nomic-1.5-Q, CPU onnxruntime only —
+  # onnxruntime-gpu NOT used, Arc SYCL out of scope)
+  "fastembed==0.9.1",
+  # E0 deviation (measured 2026-12-10): cp314 PyPI publishes onnxruntime only
+  # >=1.24.1, so the plan's <1.24 ceiling is unsatisfiable here; fastembed
+  # 0.9.1 itself resolves onnxruntime 1.32.0 on cp314. Floor + plan exclusions kept.
+  "onnxruntime>=1.17,<1.33,!=1.20.0,!=1.24.0,!=1.24.1",
 ]
 
 [project.optional-dependencies]
