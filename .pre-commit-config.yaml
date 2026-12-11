@@ -17,5 +17,5 @@ repos:
     rev: v3.100.0
     hooks:
       - id: trufflehog
-        args: ["--results=verified", "--fail"]
+        args: ["--fail"]
         stages: [pre-push]
