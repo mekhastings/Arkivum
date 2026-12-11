@@ -285,7 +285,7 @@ retried. Outcome lines are differentiated (`digest retained` / `digest spooled`
 / `digest rejected (server 422) -- dropped` / `digest empty`).
 
 `scripts/nightly_promotion.py` (cron `25 3 * * *`, operator-installed per
-`SETUP_memory-server.md`, 10 minutes after the maintenance/TTL-purge cron)
+the setup guide in the repo root, 10 minutes after the maintenance/TTL-purge cron)
 promotes *proven* digests: `kind='digest'` rows with `recall_hits >= 1` whose
 `last_recalled_at` falls inside their own ttl window move
 `working -> episodic` with `ttl_seconds` cleared. Rows tombstoned or

@@ -47,11 +47,21 @@ def sanitize_fts_query(q: str) -> str:
 _SHARED_MEM_URI = "file:arkmem_shared?mode=memory&cache=shared"
 _keepalive = None  # type: ignore
 
-def get_db_path() -> str:
+def _resolve_db_file() -> str | None:
+    """Local DB file: ARK_DB when set to a real path, else ARK_DATA_DIR/memory.db
+    (ARK_DATA_DIR defaults to ./data) when that file exists. None -> ephemeral."""
     raw = os.getenv("ARK_DB")
-    if not raw or raw == ":memory:":
-        return _SHARED_MEM_URI
-    return raw
+    if raw and raw != ":memory:":
+        return raw
+    local = os.path.join(os.getenv("ARK_DATA_DIR", "data"), "memory.db")
+    return local if os.path.exists(local) else None
+
+
+def get_db_path() -> str:
+    db_file = _resolve_db_file()
+    if db_file:
+        return db_file
+    return _SHARED_MEM_URI
 
 
 # --- Phase 1: embedding client, swap-tolerant breaker, sqlite-vec ANN, hybrid recall ---

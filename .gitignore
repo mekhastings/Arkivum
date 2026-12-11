@@ -18,4 +18,9 @@ coverage.xml
 .mypy_cache/
 .ruff_cache/
 .env
+.env.*
+!.env.example
+*.bak
+*.bak.*
+backups/
 node_modules/

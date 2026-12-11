@@ -1,6 +1,6 @@
 """Phase 3 concurrency gate (D1) -- expanded stress harness.
 
-Plan requirement: run against a faithful replica of the live memory-server
+Plan requirement: run against a faithful replica of the live memory server
 config (the real app's get_db applies the production HDD_PRAGMAS; HDD-class
 commit latency is injected at the aiosqlite layer) with the extended
 scenarios:

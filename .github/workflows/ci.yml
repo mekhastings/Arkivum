@@ -21,10 +21,17 @@ jobs:
           timeout 60 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing -o console_output_style=classic 2>&1 | head -200
           echo "EXIT:$?"
 
-  deploy-memory-server:
+  deploy:
     needs: test
     if: github.ref == 'refs/heads/main'
     runs-on: self-hosted
+    env:
+      # Deployment paths/user on the self-hosted runner — adjust per deployment.
+      # INSTALL_DIR: where the repo + venv live; BACKUP_DIR: nightly archives;
+      # SERVICE_USER: unprivileged user the ark-memory service runs as.
+      INSTALL_DIR: /opt/ark-memory
+      BACKUP_DIR: /var/backups/ark-memory
+      SERVICE_USER: arkmem
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -53,30 +60,30 @@ jobs:
           else
             echo "no ui/package.json"
           fi
-          echo "=== ensure /srv dirs ==="
-          sudo -n mkdir -p /opt/ark-memory /var/backups/ark-memory || mkdir -p /opt/ark-memory /var/backups/ark-memory || true
-          ls -ld /opt/ark-memory 2>&1 | head -5
+          echo "=== ensure install dirs ==="
+          sudo -n mkdir -p ${INSTALL_DIR} ${BACKUP_DIR} || mkdir -p ${INSTALL_DIR} ${BACKUP_DIR} || true
+          ls -ld ${INSTALL_DIR} 2>&1 | head -5
           echo "=== rsync code ==="
-          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ /opt/ark-memory/ || cp -a . /opt/ark-memory/ || true
-          ls -l /opt/ark-memory/ark_memory/app.py 2>&1 | head -5
-          echo "=== create /srv venv (clear old to avoid 203) ==="
-          rm -rf /opt/ark-memory/.venv 2>/dev/null || sudo -n rm -rf /opt/ark-memory/.venv 2>/dev/null || true
+          sudo -n rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ ${INSTALL_DIR}/ || rsync -a --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude .coverage ./ ${INSTALL_DIR}/ || cp -a . ${INSTALL_DIR}/ || true
+          ls -l ${INSTALL_DIR}/ark_memory/app.py 2>&1 | head -5
+          echo "=== create venv (clear old to avoid 203) ==="
+          rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || sudo -n rm -rf ${INSTALL_DIR}/.venv 2>/dev/null || true
           # try system python3.12 first (stable /usr/bin), fallback to setup-python
           if command -v python3.12 >/dev/null 2>&1; then PY=python3.12; else PY=python; fi
           echo "using PY=$PY $($PY --version)"
-          $PY -m venv --copies /opt/ark-memory/.venv || $PY -m venv /opt/ark-memory/.venv
-          ls -l /opt/ark-memory/.venv/bin/python* 2>&1 | head -5
-          echo "python real $(readlink -f /opt/ark-memory/.venv/bin/python); is copy? $(test -L /opt/ark-memory/.venv/bin/python && echo symlink || echo copy)"
+          $PY -m venv --copies ${INSTALL_DIR}/.venv || $PY -m venv ${INSTALL_DIR}/.venv
+          ls -l ${INSTALL_DIR}/.venv/bin/python* 2>&1 | head -5
+          echo "python real $(readlink -f ${INSTALL_DIR}/.venv/bin/python); is copy? $(test -L ${INSTALL_DIR}/.venv/bin/python && echo symlink || echo copy)"
           # if still symlink to toolcache, copy binary to make it self-contained for systemd NoNewPrivileges
-          if test -L /opt/ark-memory/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f /opt/ark-memory/.venv/bin/python) /tmp/pybin && cp /tmp/pybin /opt/ark-memory/.venv/bin/python3.11.real && ln -sf python3.11.real /opt/ark-memory/.venv/bin/python || true; fi
-          /opt/ark-memory/.venv/bin/pip install -e /opt/ark-memory
-          ls -lh /opt/ark-memory/.venv/bin/uvicorn /opt/ark-memory/.venv/bin/python* 2>&1 | head -10
+          if test -L ${INSTALL_DIR}/.venv/bin/python; then echo "copying python binary for systemd"; cp $(readlink -f ${INSTALL_DIR}/.venv/bin/python) /tmp/pybin && cp /tmp/pybin ${INSTALL_DIR}/.venv/bin/python3.11.real && ln -sf python3.11.real ${INSTALL_DIR}/.venv/bin/python || true; fi
+          ${INSTALL_DIR}/.venv/bin/pip install -e ${INSTALL_DIR}
+          ls -lh ${INSTALL_DIR}/.venv/bin/uvicorn ${INSTALL_DIR}/.venv/bin/python* 2>&1 | head -10
           echo "=== test venv ==="
-          /opt/ark-memory/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
-          /opt/ark-memory/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
-          sudo -u service-user /opt/ark-memory/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -20 || echo "ark import failed"
+          ${INSTALL_DIR}/.venv/bin/python -c "import fastapi, aiosqlite; print('import ok')"
+          ${INSTALL_DIR}/.venv/bin/python -m uvicorn --version 2>&1 | head -5 || echo "uvicorn version failed"
+          sudo -u "$SERVICE_USER" ${INSTALL_DIR}/.venv/bin/python -c "import ark_memory.app; print('ark import ok')" 2>&1 | head -20 || echo "ark import failed"
           echo "=== sqlite-vec smoke (hard fail: BM25-only degraded mode is not a deploy) ==="
-          /opt/ark-memory/.venv/bin/python - <<'EOF' || { echo "::error::sqlite-vec failed to load or KNN on server venv"; exit 1; }
+          ${INSTALL_DIR}/.venv/bin/python - <<'EOF' || { echo "::error::sqlite-vec failed to load or KNN on server venv"; exit 1; }
           import sqlite_vec, sqlite3, struct
           db = sqlite3.connect(":memory:")
           db.enable_load_extension(True)
@@ -89,7 +96,7 @@ jobs:
           print("sqlite-vec load + KNN smoke ok")
           EOF
           echo "=== manual uvicorn test (bypass systemd) ==="
-          timeout 5 sudo -u service-user bash -c 'cd /opt/ark-memory && /opt/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info' 2>&1 | head -40 || true
+          timeout 5 sudo -u "$SERVICE_USER" bash -c "cd '$INSTALL_DIR' && '$INSTALL_DIR/.venv/bin/python' -m uvicorn ark_memory.app:app --host 127.0.0.1 --port 8766 --log-level info" 2>&1 | head -40 || true
           curl -s http://127.0.0.1:8766/healthz 2>&1 | head -5 || echo "manual 8766 not up (expected if timeout)"
           echo "=== systemd ==="
           # Capture the activation timestamp BEFORE the restart attempt: if it
@@ -98,7 +105,7 @@ jobs:
           # /api/boot would report. (Green-CI-but-stale caught 2026-12-07.)
           BEFORE_TS=$(systemctl show ark-memory -p ActiveEnterTimestamp --value 2>/dev/null || true)
           echo "active-enter before restart: ${BEFORE_TS:-<none>}"
-          sudo -n cp /opt/ark-memory/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
+          sudo -n cp ${INSTALL_DIR}/deploy/ark-memory.service /etc/systemd/system/ark-memory.service || echo "skip cp"
           cat /etc/systemd/system/ark-memory.service
           sudo -n systemctl daemon-reload || true
           # enable wires boot (idempotent); restart is the actual code reload.
@@ -106,7 +113,7 @@ jobs:
           # "|| restart" fallback never ran and deploys went red on the
           # ActiveEnterTimestamp check despite working sudoers (2026-12-07).
           sudo -n systemctl enable ark-memory.service || true
-          sudo -n systemctl restart ark-memory.service || echo "systemctl restart failed (check sudoers NOPASSWD for service-user)"
+          sudo -n systemctl restart ark-memory.service || echo "systemctl restart failed (check sudoers NOPASSWD for the service user)"
           sleep 3
           sudo -n systemctl status ark-memory.service --no-pager 2>&1 | head -60 || systemctl status ark-memory.service --no-pager 2>&1 | head -60 || true
           echo "=== journal ==="
@@ -114,19 +121,19 @@ jobs:
           echo "=== healthz ==="
           for i in 1 2 3; do curl -s http://127.0.0.1:8765/healthz && echo " HEALTHZ OK" && break; echo "try $i..."; sleep 2; done || echo "healthz not yet ready"
           echo "=== hook (auto, shared WAL) ==="
-          python -m ark_memory.hook --prompt "hook wiring test" --namespace world --limit 2 2>&1 | head -20 || /opt/ark-memory/.venv/bin/python -m ark_memory.hook --prompt "hook test" 2>&1 | head -20 || echo "hook failed"
+          python -m ark_memory.hook --prompt "hook wiring test" --namespace world --limit 2 2>&1 | head -20 || ${INSTALL_DIR}/.venv/bin/python -m ark_memory.hook --prompt "hook test" 2>&1 | head -20 || echo "hook failed"
           echo "=== UI ==="
           curl -s http://127.0.0.1:8765/ui 2>&1 | head -20 || echo "ui not yet (dist missing?)"
-          ls -lh /opt/ark-memory/ui/dist/ 2>&1 | head -20 || echo "ui dist missing"
-          echo "=== pytest on /srv ==="
-          /opt/ark-memory/.venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=/opt/ark-memory" -k "not integration" 2>&1 | head -100 || true
+          ls -lh ${INSTALL_DIR}/ui/dist/ 2>&1 | head -20 || echo "ui dist missing"
+          echo "=== pytest on install dir ==="
+          ${INSTALL_DIR}/.venv/bin/pytest -q --override-ini="pythonpath=${INSTALL_DIR}" -k "not integration" 2>&1 | head -100 || .venv/bin/pytest -q --override-ini="pythonpath=${INSTALL_DIR}" -k "not integration" 2>&1 | head -100 || true
           echo "=== verify new code is live ==="
           # Revision-agnostic staleness check: a blocked restart leaves
           # ActiveEnterTimestamp unchanged even when the endpoint probe below
           # would pass (an older-but-post-v4.1 process answers 200).
           AFTER_TS=$(systemctl show ark-memory -p ActiveEnterTimestamp --value 2>/dev/null || true)
           if [ -n "$BEFORE_TS" ] && [ "$BEFORE_TS" = "$AFTER_TS" ]; then
-            echo "::error::service did not restart (ActiveEnterTimestamp unchanged: $AFTER_TS) -- running process is stale; check for 'systemctl restart failed' above, or restart manually as service-user"
+            echo "::error::service did not restart (ActiveEnterTimestamp unchanged: $AFTER_TS) -- running process is stale; check for 'systemctl restart failed' above, or restart manually as the service user"
             exit 1
           fi
           # Fail loudly: a silent no-op deploy (sudo restart unavailable) used

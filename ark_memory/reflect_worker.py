@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import sqlite3, json, time, requests, os, signal, tempfile, errno
 
-DB_PATH = os.getenv("ARK_DB", "/opt/ark-memory/memory.db")
+# DB location: ARK_DB wins; otherwise ARK_DATA_DIR/memory.db (ARK_DATA_DIR
+# defaults to ./data). No hardcoded server paths -- set env on the server.
+DB_PATH = os.getenv("ARK_DB") or os.path.join(os.getenv("ARK_DATA_DIR", "data"), "memory.db")
 LOCK_FILE = os.path.join(tempfile.gettempdir(), "ark-reflect.lock")
 MAX_LOCK_AGE_SEC = int(os.getenv("ARK_LOCK_MAX_AGE", "300"))  # 5 min default, configurable
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434/api/generate")

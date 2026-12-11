@@ -47,7 +47,7 @@ def test_scrim_pem_block_and_orphan():
 
 @pytest.mark.unit
 def test_scrim_no_false_positive_on_ordinary_content():
-    text = "deploy FastAPI with SQLite WAL on memory-server, see /opt/ark-memory/memory.db, commit d34fe69"
+    text = "deploy FastAPI with SQLite WAL on the memory server, see /opt/ark-memory/memory.db, commit d34fe69"
     out, types = redaction.scrim_content(text)
     assert out == text and types == []
     # paths are NOT scrimmed at ingest (plan decision)

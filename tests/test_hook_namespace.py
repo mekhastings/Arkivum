@@ -97,7 +97,7 @@ def test_degraded_recall_path_is_untouched(monkeypatch):
         raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
     monkeypatch.setattr(urllib.request, "urlopen", boom)
-    assert hook.recall("deploy memory-server") == []
+    assert hook.recall("deploy memory server") == []
     assert hook.format_memories([]) == ""  # nothing to render, no tag, no crash
     assert len(hook._degraded) == 1  # degraded marker path unchanged
 

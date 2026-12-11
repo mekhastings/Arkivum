@@ -1,6 +1,6 @@
 # Harness recon: hermes / Antigravity (agy) / pi — context-injection surfaces
 
-Date: 2026-12-07 · Machine: dev-workstation (Windows) · Every claim below is backed by a
+Date: 2026-12-07 · Machine: dev workstation (Windows) · Every claim below is backed by a
 directory listing or file read captured on that date. Canonical record reference:
 [record_schema.md](record_schema.md). Server: `http://127.0.0.1:8765`
 (serves `/hook.py`, `/skill.md`, `/install.py`).
@@ -27,9 +27,9 @@ Evidence (verified listings):
 
 - `D:\hermes` contains only `data\` and `install.ps1` — an installed runtime,
   not a config home (no README/package.json/src).
-- `$env:USERPROFILE\.hermes` contains `chrome-debug\`, `plans\`, `profiles\`,
+- `~\.hermes` contains `chrome-debug\`, `plans\`, `profiles\`,
   `.env`, `state.db.bak` — no `settings.json`, no hooks/rules surface.
-- `$env:USERPROFILE\hermes-data` contains `plugins\ark-pm\`:
+- `~\hermes-data` contains `plugins\ark-pm\`:
   - `skills\memory_read.py`, `skills\memory_write.py` — callable skills that
     read/write Arkivum memories **via a local SQLite file**
     (`ArkivumDatabase`, default `./arkivum.db`) with tier/access-control
@@ -65,11 +65,11 @@ skill served at http://127.0.0.1:8765/skill.md).
 
 Evidence (verified listings):
 
-- `$env:USERPROFILE\.antigravity` contains `extensions\` (VS Code-fork extension
+- `~\.antigravity` contains `extensions\` (VS Code-fork extension
   installs: golang.go, clangd, python, docker, containers, ruby-lsp…),
   `argv.json`, `extensions\extensions.json` — IDE application data, no agent
   hook surface.
-- `$env:USERPROFILE\.antigravity-ide` contains `extensions\`, `argv.json` — same.
+- `~\.antigravity-ide` contains `extensions\`, `argv.json` — same.
 - This workspace has `.agents\skills\ark-memory\SKILL.md` but **no** rules
   directory yet.
 
@@ -102,7 +102,7 @@ Full record reference: docs/record_schema.md.
 
 Evidence (verified listings):
 
-- `$env:USERPROFILE\.pi\agent` contains `bin\`, `install\`, `sessions\`,
+- `~\.pi\agent` contains `bin\`, `install\`, `sessions\`,
   `auth.json` (secrets — not read), `models-store.json`, `settings.json`.
 - `settings.json` contains exactly `{"lastChangelogVersion": "1.5.0"}` →
   pi 1.5.0; it is not a hook surface.

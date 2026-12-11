@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Cross-platform one-shot installer: pip + hook + MCP + skill, all share memory-server WAL."""
+"""Cross-platform one-shot installer: pip + hook + MCP + skill, all share the memory-server WAL."""
 import shutil
 import subprocess, sys, pathlib, json, re, urllib.request, os
 
-URL = os.getenv("ARK_MEMORY_URL", "http://127.0.0.1:8765").rstrip("/")
+URL = os.getenv("ARK_MEMORY_URL", "http://127.0.0.1:8765").rstrip("/")  # default; set ARK_MEMORY_URL for a remote memory server
 KEY = os.getenv("ARK_API_KEY", "")  # shared server key; clients carry it first (plan Phase 0 item 3)
 REPO = "https://github.com/mekhastings/Arkivum.git"
 print(f"Ark Memory installer -> {URL}")
@@ -39,7 +39,7 @@ if skill_src is None:
         print(f"skill fetch failed: {e}")
 
 if skill_src and skill_src.exists():
-    for dest in [pathlib.Path.home()/".agents/skills/ark-memory", pathlib.Path.home()/".config/opencode/skills/ark-memory", pathlib.Path.home()/".codex/skills/ark-memory", pathlib.Path.home()/".claude/skills/ark-memory", pathlib.Path("D:/dev-workstation/Arkivum/.agents/skills/ark-memory") if os.name=="nt" else pathlib.Path("./.agents/skills/ark-memory")]:
+    for dest in [pathlib.Path.home()/".agents/skills/ark-memory", pathlib.Path.home()/".config/opencode/skills/ark-memory", pathlib.Path.home()/".codex/skills/ark-memory", pathlib.Path.home()/".claude/skills/ark-memory", pathlib.Path("./.agents/skills/ark-memory")]:
         try:
             dest.mkdir(parents=True, exist_ok=True)
             (dest/"SKILL.md").write_bytes(skill_src.read_bytes())

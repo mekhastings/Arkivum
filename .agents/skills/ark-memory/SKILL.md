@@ -1,12 +1,12 @@
 ---
 name: ark-memory
-description: "Shared agentic memory (WAL+FTS5+BFS) for any agent - remember/recall via MCP or hook, all clients share memory-server"
+description: "Shared agentic memory (WAL+FTS5+BFS) for any agent - remember/recall via MCP or hook, all clients share one memory server"
 disable-model-invocation: false
 ---
 
 # Ark Memory - Shared Memory for Any Agent
 
-All agents (`opencode`, `codex`, `claude`, `muse`, local) share **one** WAL on `memory-server` at `http://127.0.0.1:8765` (`/opt/ark-memory/memory.db`). REST + MCP + hook all hit the same DB.
+All agents (`opencode`, `codex`, `claude`, `muse`, local) share **one** WAL on the memory server at `http://127.0.0.1:8765` (default; the DB lives in the server data dir, `$ARK_DATA_DIR/memory.db`). Point clients at a remote server with `ARK_MEMORY_URL`. REST + MCP + hook all hit the same DB.
 
 ## Install (one-liner, works on any agent framework)
 
@@ -14,7 +14,7 @@ All agents (`opencode`, `codex`, `claude`, `muse`, local) share **one** WAL on `
 ```bash
 # cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed)
 python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
-# fallback if memory-server not yet deployed:
+# fallback if the memory server is not yet deployed:
 python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
 
 # OS-specific shorthands (same installer):
@@ -26,7 +26,7 @@ This installs `hook` + `MCP` (`ark-memory-local` + `ark-memory-remote`) + `skill
 **Option A - pip (manual):**
 ```bash
 pip install git+https://github.com/mekhastings/Arkivum.git
-export ARK_MEMORY_URL=http://127.0.0.1:8765
+export ARK_MEMORY_URL=http://127.0.0.1:8765   # default; change to your memory server's URL if remote
 # optional: export ARK_PROJECT=my-slug  # for project:slug namespace
 python -m ark_memory.hook --boot --namespace world --limit 10  # test 10ms
 python -m ark_memory.hook --prompt "how to deploy FastAPI"
@@ -42,7 +42,7 @@ python ark_hook.py --prompt "hello"
 
 ## MCP - any agent
 
-The repo ships `ark_memory/mcp.py` with 6 tools: `remember`, `recall` (targeted `AND`), `graph_ego`, `reflect`, `status`, `boot`. Mixture: direct DB on `memory-server`, HTTP proxy elsewhere.
+The repo ships `ark_memory/mcp.py` with 6 tools: `remember`, `recall` (targeted `AND`), `graph_ego`, `reflect`, `status`, `boot`. Mixture: direct DB on the memory server, HTTP proxy elsewhere.
 
 **For opencode** (`opencode.jsonc`; V2 nests servers under `mcp.servers`):
 ```json
@@ -94,13 +94,13 @@ All share same memory, limit `5` per namespace, `AND` semantics so no extra stuf
 
 The LLM should auto-call `ark-memory-local:remember` when it detects these, using `namespace`/`tier`/`kind`/`importance`:
 
-**`world` (`core` `procedural`, 0.9):** who you are, preferences (terse, 2-space, no emoji, dark mode), setups (`memory-server 127.0.0.1 memory-server`, `Tailscale` vs `Caddy`, `pnpm`), workflows (`WAL synchronous=NORMAL`, `ionice -c3`)
+**`world` (`core` `procedural`, 0.9):** who you are, preferences (terse, 2-space, no emoji, dark mode), setups (`memory server URL + Tailscale`, `Tailscale` vs `Caddy`, `pnpm`), workflows (`WAL synchronous=NORMAL`, `ionice -c3`)
 
 **`coding` (`learned` `episodic`):** fixes (`203/EXEC venv symlink -> --copies + python -m uvicorn`), decisions (`v1 FTS5 only`), patterns (`FastAPI aiosqlite WAL`, `MemoryMax=600M`), project `project:ark-memory` slug
 
 **`fiction` (`episodic` `core`):** character (name/voice/arc), world (lore/map/rules), plot (beats/outline/open threads), style (POV/tense/themes), draft (scene summary + plan change)
 
-**`visual-media` (photo/video gen+edit `learned` `procedural`):** prompt (`model + seed + hash /srv/assets/{hash}`), preset (color grade/LUT/export), workflow (`Comfy/SD`, `Resolve` preset, `tmpfs` scratch), edit
+**`visual-media` (photo/video gen+edit `learned` `procedural`):** prompt (`model + seed + hash assets/{hash}`), preset (color grade/LUT/export), workflow (`Comfy/SD`, `Resolve` preset, `tmpfs` scratch), edit
 
 **`3d` / `blender` (`procedural` `learned`):** model/rig (mesh/modifier/rig), material (shader/HDRI), workflow (`Blender 4.x`, `Geometry Nodes`, `Cycles samples 128`, `IOWeight=10`), asset `project:blender-shorts-2026`
 
@@ -159,6 +159,6 @@ curl http://127.0.0.1:8765/healthz
 
 ## Why shared?
 
-- Single writer `systemd ark-memory.service` on `memory-server` HDD, many readers via `WAL` `synchronous=NORMAL`.
-- All clients `GET /api/recall` via `127.0.0.1:8765`, never open file directly.
+- Single writer `systemd ark-memory.service` on the memory server, many readers via `WAL` `synchronous=NORMAL`.
+- All clients `GET /api/recall` via `ARK_MEMORY_URL` (default `http://127.0.0.1:8765`), never open file directly.
 - `hook.py` is stdlib only, so **any machine** replicates with one env var.

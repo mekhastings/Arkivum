@@ -1,0 +1,380 @@
+<!-- WP2 fragment: slides 1-4 (hero, problem, architecture, write-path).
+     Paste into the engine body. The engine scheduler adds classes b1..bN to
+     each section as beats fire; all choreography CSS below is scoped to
+     .slide[data-slide="..."] so it cannot leak. Zero external resources. -->
+<style>
+/* ---------- shared (scoped to the 4 slides of this fragment) ---------- */
+.slide:is([data-slide="hero"],[data-slide="problem"],[data-slide="architecture"],[data-slide="write-path"]) .wrap{
+  position:relative;z-index:1;width:min(100%,1000px);height:100%;
+  margin-inline:auto;padding:clamp(10px,2.5vw,28px);box-sizing:border-box;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:clamp(6px,1.4vh,16px);
+  font-family:system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--text);
+}
+.slide:is([data-slide="hero"],[data-slide="problem"],[data-slide="architecture"],[data-slide="write-path"]) .tt{
+  font-size:clamp(19px,4.4vw,40px);line-height:1.12;text-align:center;margin:0;
+  font-weight:700;letter-spacing:-.015em;
+}
+.slide:is([data-slide="hero"],[data-slide="problem"],[data-slide="architecture"],[data-slide="write-path"]) .tl{
+  font-size:clamp(12px,1.9vw,17px);line-height:1.45;color:var(--working);text-align:center;
+  margin:0;max-width:64ch;
+}
+.slide:is([data-slide="hero"],[data-slide="problem"],[data-slide="architecture"],[data-slide="write-path"]) .cite{
+  font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;
+  font-size:clamp(9px,1.35vw,12px);color:var(--working);text-align:center;line-height:1.5;margin:0;
+}
+/* ---------- slide 1: hero ---------- */
+.slide[data-slide="hero"] .hubsvg{width:100%;max-width:720px;height:auto;display:block;}
+.slide[data-slide="hero"] .hubsvg text{text-anchor:middle;fill:var(--text);font-family:system-ui,"Segoe UI",sans-serif;}
+.slide[data-slide="hero"] .lnk{stroke:var(--line);stroke-width:2;stroke-dasharray:1;stroke-dashoffset:1;}
+.slide[data-slide="hero"].b4 .lnk{stroke-dashoffset:0;transition:stroke-dashoffset .55s ease;}
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="hero"].b2 .beatline[data-beat="2"]{opacity:1}
+.slide[data-slide="hero"] .cli circle{fill:var(--panel);stroke:var(--line);stroke-width:2;}
+.slide[data-slide="hero"] .cli text{font-size:15px;font-weight:600;}
+.slide[data-slide="hero"] .core-c{fill:var(--panel);stroke:var(--core);stroke-width:3;}
+.slide[data-slide="hero"] .c1{font-size:16px;font-weight:700;}
+.slide[data-slide="hero"] .c2{font-size:12.5px;fill:var(--episodic);}
+.slide[data-slide="hero"] .c3{font-size:11px;fill:var(--dim);}
+.slide[data-slide="hero"] .cli[data-beat="3"]{opacity:0;transform:scale(.3);transform-box:fill-box;transform-origin:center;}
+.slide[data-slide="hero"].b3 .cli[data-beat="3"]{opacity:1;transform:scale(1);transition:opacity .45s ease,transform .55s cubic-bezier(.2,1.4,.4,1);}
+.slide[data-slide="hero"] [data-beat="5"]{opacity:0;transform:scale(.15);transform-box:fill-box;transform-origin:center;}
+.slide[data-slide="hero"].b5 [data-beat="5"]{opacity:1;transform:scale(1);transition:opacity .4s ease,transform .7s cubic-bezier(.2,1.5,.35,1);}
+/* ---------- slide 2: problem (v2 two-panel scene, .twop contract) ---------- */
+.slide[data-slide="problem"] .twop{max-width:860px;margin-inline:auto;}
+.slide[data-slide="problem"] .twop-panel p{
+  margin:.35em 0;font-size:clamp(12px,1.8vw,15px);line-height:1.5;color:var(--text);
+}
+.slide[data-slide="problem"] .twop-panel .who{
+  font-family:ui-monospace,Consolas,monospace;font-size:clamp(10px,1.5vw,12px);
+  color:var(--dim);letter-spacing:.04em;margin-bottom:.5em;
+}
+.slide[data-slide="problem"] .twop-panel .wrong{color:#f85149;}
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="problem"].b4 .beatline[data-beat="4"]{opacity:1}
+/* ---------- slide 3: architecture ---------- */
+.slide[data-slide="architecture"] .archsvg{width:100%;max-width:640px;height:auto;display:block;}
+.slide[data-slide="architecture"] .archsvg text{text-anchor:middle;fill:var(--text);font-family:system-ui,"Segoe UI",sans-serif;}
+.slide[data-slide="architecture"] .archsvg .m{font-family:ui-monospace,Consolas,monospace;}
+.slide[data-slide="architecture"] .acore{fill:var(--panel);stroke:var(--core);stroke-width:2.5;}
+.slide[data-slide="architecture"] .k1{font-size:15px;font-weight:700;}
+.slide[data-slide="architecture"] .k2{font-size:10.5px;fill:var(--dim);}
+.slide[data-slide="architecture"] .k3{font-size:10.5px;}
+.slide[data-slide="architecture"] .k4{font-size:11px;fill:var(--dim);}
+.slide[data-slide="architecture"] .acore-g{opacity:0;transform:scale(.3);transform-box:fill-box;transform-origin:center;}
+.slide[data-slide="architecture"].b1 .acore-g{opacity:1;transform:scale(1);transition:opacity .4s ease,transform .65s cubic-bezier(.2,1.4,.4,1);}
+.slide[data-slide="architecture"] .ring{fill:none;stroke:var(--episodic);stroke-width:2.5;stroke-dasharray:1;stroke-dashoffset:1;}
+.slide[data-slide="architecture"].b2 .ring{stroke-dashoffset:0;transition:stroke-dashoffset 1.1s ease;}
+.slide[data-slide="architecture"] .ringlbl{font-size:12px;fill:var(--episodic);opacity:0;}
+.slide[data-slide="architecture"].b2 .ringlbl{opacity:1;transition:opacity .6s ease .7s;}
+.slide[data-slide="architecture"] .spoke{opacity:0;}
+.slide[data-slide="architecture"] .spoke line{stroke:var(--line);stroke-width:2;stroke-dasharray:1;stroke-dashoffset:1;}
+.slide[data-slide="architecture"] .spoke rect{fill:var(--panel);stroke:var(--episodic);stroke-width:1.5;}
+.slide[data-slide="architecture"] .spoke text{font-size:13px;fill:var(--text);font-family:ui-monospace,Consolas,monospace;}
+.slide[data-slide="architecture"] .spoke.s1{transform:translate(-46px,-34px);}
+.slide[data-slide="architecture"] .spoke.s2{transform:translate(46px,-34px);}
+.slide[data-slide="architecture"] .spoke.s3{transform:translate(-46px,34px);}
+.slide[data-slide="architecture"] .spoke.s4{transform:translate(46px,34px);}
+.slide[data-slide="architecture"].b3 .spoke{opacity:1;transform:translate(0,0);transition:opacity .45s ease,transform .6s cubic-bezier(.2,1.25,.4,1);}
+.slide[data-slide="architecture"].b3 .spoke line{stroke-dashoffset:0;transition:stroke-dashoffset .7s ease;}
+/* v2: beat-4 guardrail chips deleted — the guardrail beat is now a
+   qualitative .beatline caption (b5). No numbers ship in this slide. */
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="architecture"].b1 .beatline[data-beat="1"]{opacity:1;max-height:12rem}
+section[data-slide="architecture"].b2 .beatline[data-beat="2"]{opacity:1;max-height:12rem}
+section[data-slide="architecture"].b4 .beatline[data-beat="4"]{opacity:1;max-height:12rem}
+section[data-slide="architecture"].b5 .beatline[data-beat="5"]{opacity:1;max-height:12rem}
+.slide[data-slide="architecture"] [data-beat="1"][data-anim="fade"]{opacity:0;}
+.slide[data-slide="architecture"].b1 [data-beat="1"][data-anim="fade"]{opacity:1;transition:opacity .6s ease;}
+/* ---------- v3 caption fit system (architecture + write-path) ----------
+   Multi-caption slides must fit the 16:9 .canvas without scrolling.
+   Unrevealed .beatline captions are collapsed to zero height; each
+   reveal rule expands its own caption; when a later caption's beat
+   arrives, the previous caption collapses + fades out (latest caption
+   only). Engine's .beatline primitive is untouched; all rules below are
+   slide-scoped. The collapse rules sit AFTER the reveal rules so equal
+   specificity resolves to the collapse state on ties. */
+.slide[data-slide="architecture"] .beatline,
+.slide[data-slide="write-path"] .beatline{
+  font-size:.76rem;line-height:1.4;margin:.3em 0;
+  max-height:0;overflow:hidden;
+  transition:opacity .4s ease,max-height .4s ease;
+}
+.slide[data-slide="write-path"] .wrap{gap:clamp(4px,.9vh,10px);}
+/* (collapse-and-fade rules for superseded captions live at the end of
+   the write-path block so they resolve AFTER every reveal rule) */
+/* ---------- slide 4: write-path ---------- */
+.slide[data-slide="write-path"] .stage{position:relative;width:min(100%,620px);aspect-ratio:16/10;}
+.slide[data-slide="write-path"] .st{position:absolute;box-sizing:border-box;font-family:ui-monospace,Consolas,monospace;font-size:clamp(8px,1.5vw,12px);}
+.slide[data-slide="write-path"] .client{left:2%;top:40%;width:16%;padding:6px 4px;text-align:center;border:1px solid var(--episodic);border-radius:8px;background:var(--panel);color:var(--episodic);line-height:1.35;}
+.slide[data-slide="write-path"] .client .sub{display:block;color:var(--dim);font-size:.85em;}
+.slide[data-slide="write-path"] .band{position:absolute;top:14%;height:72%;width:2px;background:var(--line);}
+.slide[data-slide="write-path"] .band span{position:absolute;top:-20px;left:50%;transform:translateX(-50%);white-space:nowrap;font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.25vw,10px);color:var(--dim);transition:color .4s ease;}
+.slide[data-slide="write-path"] .gateband{left:34%;}
+.slide[data-slide="write-path"] .redactband{left:52%;}
+.slide[data-slide="write-path"].b2 .gateband span{color:#f85149;}
+.slide[data-slide="write-path"].b3 .redactband span{color:var(--episodic);}
+.slide[data-slide="write-path"] .lane{position:absolute;width:17%;height:17%;border:1.5px dashed var(--line);border-radius:8px;opacity:0;transition:opacity .5s ease;}
+.slide[data-slide="write-path"] .lane span{position:absolute;top:3px;left:6px;font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.3vw,10.5px);}
+.slide[data-slide="write-path"] .wl{left:59%;top:20%;}
+.slide[data-slide="write-path"] .wl span{color:var(--working);}
+.slide[data-slide="write-path"] .el{left:59%;top:55%;border-color:var(--episodic);}
+.slide[data-slide="write-path"] .el span{color:var(--episodic);}
+.slide[data-slide="write-path"].b5 .lane{opacity:1;}
+/* .beatline reveal (WP-B contract): scoped per-slide + per-beat, opacity only */
+section[data-slide="write-path"].b1 .beatline[data-beat="1"]{opacity:1;max-height:12rem}
+section[data-slide="write-path"].b2 .beatline[data-beat="2"]{opacity:1;max-height:12rem}
+section[data-slide="write-path"].b3 .beatline[data-beat="3"]{opacity:1;max-height:12rem}
+section[data-slide="write-path"].b6 .beatline[data-beat="6"]{opacity:1;max-height:12rem}
+section[data-slide="write-path"].b7 .beatline[data-beat="7"]{opacity:1;max-height:12rem}
+.slide[data-slide="write-path"] .store{position:absolute;left:80%;top:12%;width:18%;height:76%;border:1px solid var(--line);border-radius:10px;background:var(--panel);}
+.slide[data-slide="write-path"] .stitle{position:absolute;top:4px;left:0;right:0;text-align:center;font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.2vw,10px);color:var(--dim);}
+.slide[data-slide="write-path"] .row,.slide[data-slide="write-path"] .slot{position:absolute;left:8%;width:84%;height:9%;border-radius:4px;}
+.slide[data-slide="write-path"] .row{background:var(--panel2);border:1px solid var(--line);}
+.slide[data-slide="write-path"] .r1{top:14%;}
+.slide[data-slide="write-path"] .r2{top:27%;}
+.slide[data-slide="write-path"] .slot{border:1px dashed var(--line);}
+.slide[data-slide="write-path"] .s1{top:48%;}
+.slide[data-slide="write-path"] .s2{top:63%;}
+.slide[data-slide="write-path"] .pkt{
+  position:absolute;left:19%;top:44%;opacity:0;white-space:nowrap;z-index:3;
+  font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.35vw,11px);
+  padding:3px 8px;border-radius:6px;background:var(--panel2);border:1px solid var(--episodic);color:var(--text);
+  transition:left .6s cubic-bezier(.3,.9,.3,1),top .6s cubic-bezier(.3,.9,.3,1),opacity .4s ease,transform .5s ease;
+}
+.slide[data-slide="write-path"].b1 .pkt{opacity:1;}
+.slide[data-slide="write-path"].b1 [data-pkt="1"]{left:20%;top:26%;transition-delay:0s;}
+.slide[data-slide="write-path"].b1 [data-pkt="2"]{left:20%;top:43%;transition-delay:.12s;}
+.slide[data-slide="write-path"].b1 [data-pkt="3"]{left:20%;top:60%;transition-delay:.24s;}
+.slide[data-slide="write-path"].b1 [data-pkt="4"]{opacity:0;transition-delay:0s;}
+.slide[data-slide="write-path"].b2 [data-pkt="3"]{left:6%;top:56%;transform:rotate(-14deg);opacity:.25;transition-delay:0s;}
+.slide[data-slide="write-path"].b3 [data-pkt="2"]{left:44%;top:52%;transition-delay:0s;}
+.slide[data-slide="write-path"] .pkt .raw{transition:opacity .4s ease;}
+.slide[data-slide="write-path"] .pkt .red{position:absolute;left:8px;top:3px;opacity:0;color:var(--procedural);transition:opacity .5s ease .35s;}
+.slide[data-slide="write-path"].b4 [data-pkt="2"] .raw{opacity:0;}
+.slide[data-slide="write-path"].b4 [data-pkt="2"] .red{opacity:1;}
+.slide[data-slide="write-path"].b5 [data-pkt="1"]{left:61%;top:24%;transition-delay:0s;}
+.slide[data-slide="write-path"].b5 [data-pkt="2"]{left:61%;top:59%;transition-delay:0s;}
+.slide[data-slide="write-path"].b6 [data-pkt="4"]{left:82%;top:30%;opacity:.12;transform:scale(.5);transition:left .9s ease-in-out,top .9s ease-in-out,opacity .9s ease,transform .9s ease;}
+.slide[data-slide="write-path"].b7 [data-pkt="1"]{left:81.5%;top:49%;transition-delay:0s;}
+.slide[data-slide="write-path"].b7 [data-pkt="2"]{left:81.5%;top:64%;transition-delay:.15s;}
+.slide[data-slide="write-path"] .badge{
+  position:absolute;opacity:0;z-index:4;white-space:nowrap;
+  font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.25vw,10.5px);
+  padding:2px 8px;border-radius:999px;background:rgba(4,7,12,.92);border:1px solid;
+  transform:scale(2) rotate(8deg);transition:opacity .25s ease,transform .35s cubic-bezier(.2,1.6,.4,1);
+}
+.slide[data-slide="write-path"] .b422{left:35.5%;top:19%;color:#f85149;border-color:#f85149;}
+.slide[data-slide="write-path"] .b200{left:76%;top:16%;color:var(--dim);border-color:var(--dim);}
+.slide[data-slide="write-path"] .b201{left:88%;top:40%;color:var(--procedural);border-color:var(--procedural);}
+.slide[data-slide="write-path"].b2 .b422,.slide[data-slide="write-path"].b6 .b200,.slide[data-slide="write-path"].b7 .b201{opacity:1;transform:scale(1) rotate(0deg);}
+.slide[data-slide="write-path"] .eq{
+  position:absolute;left:66%;top:90%;opacity:0;white-space:nowrap;
+  font-family:ui-monospace,Consolas,monospace;font-size:clamp(7px,1.3vw,11px);
+  padding:3px 10px;border-radius:999px;border:1px solid var(--learned);color:var(--learned);background:var(--panel);
+  transition:opacity .5s ease;
+}
+.slide[data-slide="write-path"].b7 .eq{opacity:1;transition:opacity .5s ease .3s;}
+@keyframes wp2-pulse{0%,100%{box-shadow:0 0 0 0 rgba(210,168,255,.5);}50%{box-shadow:0 0 0 8px rgba(210,168,255,0);}}
+.slide[data-slide="write-path"].b7 .eq{animation:wp2-pulse 1.5s ease-in-out 3 .9s;}
+/* --- v3 fade-out choreography (beat-tagged, existing bN classes only) ---
+   Transient stage elements fade to 0 when later beats supersede them, so
+   the stage declutters inside the 16:9 canvas instead of crowding it.
+   Placed AFTER every packet/badge reveal rule so equal-specificity ties
+   resolve to the faded state. No beats added or removed. */
+.slide[data-slide="write-path"].b3 .wp-old{opacity:0;transition:opacity .5s ease;}
+.slide[data-slide="write-path"].b6 .wp-badge-old{opacity:0;transition:opacity .5s ease;}
+.slide[data-slide="write-path"].b7 .wp-superseded{opacity:0;transition:opacity .5s ease;}
+/* collapse-and-fade superseded captions (beat of the NEXT caption) */
+section[data-slide="architecture"].b2 .beatline[data-beat="1"],
+section[data-slide="architecture"].b4 .beatline[data-beat="2"],
+section[data-slide="architecture"].b5 .beatline[data-beat="4"],
+section[data-slide="write-path"].b2 .beatline[data-beat="1"],
+section[data-slide="write-path"].b3 .beatline[data-beat="2"],
+section[data-slide="write-path"].b6 .beatline[data-beat="3"],
+section[data-slide="write-path"].b7 .beatline[data-beat="6"]{
+  opacity:0;max-height:0;overflow:hidden;margin-block:0;
+}
+/* ---------- responsive ---------- */
+@media (max-width:640px){
+  .slide[data-slide="hero"] .cli text{font-size:19px;}
+  .slide[data-slide="hero"] .c1{font-size:21px;}
+  .slide[data-slide="hero"] .c2{font-size:16px;}
+  .slide[data-slide="hero"] .c3{font-size:14px;}
+  .slide[data-slide="architecture"] .k1{font-size:19px;}
+  .slide[data-slide="architecture"] .k2,.slide[data-slide="architecture"] .k3{font-size:13px;}
+  .slide[data-slide="architecture"] .k4{font-size:14px;}
+  .slide[data-slide="architecture"] .ringlbl{font-size:15px;}
+  .slide[data-slide="architecture"] .spoke text{font-size:17px;}
+  .slide[data-slide="write-path"] .stage{aspect-ratio:5/4;}
+}
+/* ---------- v3 mobile canvas override (≤700px) ----------
+   The engine writes --aspect/--aspect-r to :root once at boot, so a
+   local redefinition on the .canvas element itself wins for these
+   slides: a 3/2 box keeps the horizontal ratio and gives small screens
+   extra height without any scrolling. */
+@media (max-width:700px){
+  .slide[data-slide="hero"] .canvas,
+  .slide[data-slide="problem"] .canvas,
+  .slide[data-slide="architecture"] .canvas,
+  .slide[data-slide="write-path"] .canvas{--aspect:3/2;--aspect-r:1.5;}
+}
+</style>
+
+<!-- ================= SLIDE 1: hero ================= -->
+<section class="slide" data-slide="hero">
+<div class="canvas">
+<div class="wrap">
+  <h1 class="tt" data-beat="1" data-anim="fly-in" style="--fly-y:14px">Your agents forget everything by Monday.</h1>
+  <p class="beatline" data-beat="2">…unless they share one notebook.</p>
+  <svg class="hubsvg" viewBox="0 0 760 460" role="img" aria-label="Six agent clients connected by links to one shared notebook — a single-writer SQLite WAL memory server">
+    <g>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="558" y1="230" x2="380" y2="230"/>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="469" y1="384" x2="380" y2="230" style="transition-delay:.08s"/>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="291" y1="384" x2="380" y2="230" style="transition-delay:.16s"/>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="202" y1="230" x2="380" y2="230" style="transition-delay:.24s"/>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="291" y1="76" x2="380" y2="230" style="transition-delay:.32s"/>
+      <line class="lnk" data-beat="4" data-anim="draw" pathLength="1" x1="469" y1="76" x2="380" y2="230" style="transition-delay:.4s"/>
+    </g>
+    <g data-beat="5" data-anim="grow">
+      <circle class="core-c" cx="380" cy="230" r="62"/>
+      <text class="c1" x="380" y="222">one notebook</text>
+      <text class="c2" x="380" y="242">shared memory</text>
+      <text class="c3" x="380" y="260">SQLite WAL</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in">
+      <circle cx="558" cy="230" r="28"/>
+      <text x="558" y="286">opencode</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in" style="transition-delay:.09s">
+      <circle cx="469" cy="384" r="28"/>
+      <text x="469" y="440">codex</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in" style="transition-delay:.18s">
+      <circle cx="291" cy="384" r="28"/>
+      <text x="291" y="440">claude</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in" style="transition-delay:.27s">
+      <circle cx="202" cy="230" r="28"/>
+      <text x="202" y="286">WSL</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in" style="transition-delay:.36s">
+      <circle cx="291" cy="76" r="28"/>
+      <text x="291" y="132">Windows</text>
+    </g>
+    <g class="cli" data-beat="3" data-anim="fly-in" style="transition-delay:.45s">
+      <circle cx="469" cy="76" r="28"/>
+      <text x="469" y="132">MacBook</text>
+    </g>
+  </svg>
+  <p class="cite">README.md:18-24 - one writer, many readers: REST /api/*, MCP /mcp, hook (a small script that runs before every agent prompt), UI /ui</p>
+</div>
+</div>
+</section>
+
+<!-- ================= SLIDE 2: problem (v2: Tuesday/Wednesday two-panel scene) ================= -->
+<section class="slide" data-slide="problem">
+<div class="canvas">
+<div class="wrap">
+  <h2 class="tt" data-beat="1" data-anim="fade">Tuesday you solved it. Wednesday your agent solves it wrong — again.</h2>
+  <div class="twop">
+    <div class="twop-panel is-before" data-label="Tuesday" data-beat="2" data-anim="fade">
+      <p class="who">tuesday · you + your coding agent</p>
+      <p>The deploy breaks — again. You stay late, and together you finally fix it.</p>
+    </div>
+    <span class="twop-arrow" data-beat="3" aria-hidden="true">→</span>
+    <div class="twop-panel is-after" data-label="Wednesday" data-beat="3" data-anim="fade">
+      <p class="who">wednesday · a new session</p>
+      <p>Your agent starts fresh and <span class="wrong">re-derives the fix from scratch — and gets it wrong again</span>.</p>
+    </div>
+  </div>
+  <p class="beatline" data-beat="4">The fix lived only in Tuesday's session — when the session ended, nothing carried it forward. Wednesday starts from zero.</p>
+</div>
+</div>
+</section>
+
+<!-- ================= SLIDE 3: architecture ================= -->
+<section class="slide" data-slide="architecture">
+<div class="canvas">
+<div class="wrap">
+  <h2 class="tt" data-beat="1" data-anim="fade">One notebook. One writer. Many readers.</h2>
+  <p class="beatline" data-beat="1">your whole team shares this notebook</p>
+  <svg class="archsvg" viewBox="0 0 720 400" role="img" aria-label="One memory server with a SQLite WAL ring and four access paths: REST, MCP, the hook script and UI">
+    <g class="spoke s1" data-beat="3" data-anim="fly-in">
+      <line pathLength="1" x1="95" y1="88" x2="322" y2="156"/>
+      <rect x="35" y="52" width="120" height="36" rx="8"/>
+      <text x="95" y="75">REST /api/*</text>
+    </g>
+    <g class="spoke s2" data-beat="3" data-anim="fly-in" style="transition-delay:.1s">
+      <line pathLength="1" x1="625" y1="88" x2="398" y2="156"/>
+      <rect x="565" y="52" width="120" height="36" rx="8"/>
+      <text x="625" y="75">MCP /mcp</text>
+    </g>
+    <g class="spoke s3" data-beat="3" data-anim="fly-in" style="transition-delay:.2s">
+      <line pathLength="1" x1="95" y1="312" x2="322" y2="204"/>
+      <rect x="35" y="312" width="120" height="36" rx="8"/>
+      <text x="95" y="335">hook.py</text>
+    </g>
+    <g class="spoke s4" data-beat="3" data-anim="fly-in" style="transition-delay:.3s">
+      <line pathLength="1" x1="625" y1="312" x2="398" y2="204"/>
+      <rect x="565" y="312" width="120" height="36" rx="8"/>
+      <text x="625" y="335">UI /ui</text>
+    </g>
+    <circle class="ring" data-beat="2" data-anim="draw" pathLength="1" cx="360" cy="180" r="88"/>
+    <text class="ringlbl" data-beat="2" data-anim="fade" x="360" y="80">SQLite WAL</text>
+    <g class="acore-g" data-beat="1" data-anim="grow">
+      <rect class="acore" x="285" y="138" width="150" height="84" rx="12"/>
+      <text class="k1" x="360" y="168">memory server</text>
+      <text class="k2" x="360" y="187">one writer</text>
+      <text class="k3 m" x="360" y="204">the notebook itself</text>
+      <text class="k4" x="360" y="300">single writer - many readers</text>
+    </g>
+  </svg>
+  <p class="beatline" data-beat="2">SQLite WAL — a journal mode that lets one writer and many readers share the file safely.</p>
+  <p class="beatline" data-beat="4">Memory and CPU use are capped by design — it never competes with your agents for resources.</p>
+  <p class="beatline" data-beat="5">One writer keeps the notebook uncorrupted; everyone else — reading and writing — goes through the API, never the file.</p>
+  <p class="cite">ark_memory/db.py:9-17 | README.md:37</p>
+</div>
+</div>
+</section>
+
+<!-- ================= SLIDE 4: write-path (v2: Tuesday note — gate → redaction screen → lanes) ================= -->
+<section class="slide" data-slide="write-path">
+<div class="canvas">
+<div class="wrap">
+  <h2 class="tt">Tuesday 6:04 pm — "remember this."</h2>
+  <p class="beatline" data-beat="1">Why screen a note before saving it?</p>
+  <div class="stage" aria-label="Retain pipeline: client posts, the never_persist gate rejects with 422, the redaction screen scrubs secrets, packets sort into working and episodic lanes, a duplicate returns 200, inserts land as 201 and queue for embed backfill.">
+    <div class="st client">POST /api/retain<span class="sub">client</span></div>
+    <div class="band gateband"><span>never_persist gate</span></div>
+    <div class="band redactband"><span>redaction screen</span></div>
+    <div class="lane wl" data-beat="5" data-anim="fade"><span>working - TTL</span></div>
+    <div class="lane el" data-beat="5" data-anim="fade" style="transition-delay:.12s"><span>episodic</span></div>
+    <div class="store">
+      <span class="stitle">memories</span>
+      <span class="row r1"></span>
+      <span class="row r2"></span>
+      <span class="slot s1"></span>
+      <span class="slot s2"></span>
+    </div>
+    <div class="pkt" data-pkt="1" data-beat="1" data-anim="fly-in">record</div>
+    <div class="pkt" data-pkt="2" data-beat="1" data-anim="fly-in"><span class="raw">sk-abc123secret</span><span class="red" data-beat="4">[REDACTED:API_KEY]</span></div>
+    <div class="pkt wp-old" data-pkt="3" data-beat="1" data-anim="fly-in">record</div>
+    <div class="pkt wp-superseded" data-pkt="4" data-beat="6" data-anim="fly-in">record</div>
+    <span class="badge b422 wp-badge-old" data-beat="2" data-anim="stamp">422 never_persist</span>
+    <span class="badge b200 wp-superseded" data-beat="6" data-anim="stamp">200 duplicate</span>
+    <span class="badge b201" data-beat="7" data-anim="stamp">201</span>
+    <span class="eq" data-beat="7" data-anim="fade">embed backfill</span>
+  </div>
+  <div class="tnote" data-beat="7" style="max-width:min(100%,460px)">
+    <div class="tnote-body">deploy fix: the healthcheck needs the pinned port</div>
+    <div class="tnote-meta">working · saved Tuesday 6:04 pm</div>
+  </div>
+  <p class="beatline" data-beat="2">The gate says no first — a rejected note never even reaches disk.</p>
+  <p class="beatline" data-beat="3">The screen redacts before storage — nothing sensitive ever touches disk.</p>
+  <p class="beatline" data-beat="6">Same memory twice? The second is recognized and dropped — no duplicate row is written.</p>
+  <p class="beatline" data-beat="7">The Tuesday note lands in working memory — ready to be found Wednesday. Shortly after saving, it gets a meaning-search index, so later searches can find it by meaning.</p>
+  <p class="cite">docs/record_schema.md sec.3 | ark_memory/redaction.py:46-56 | ark_memory/app.py:1017-1022, 1028-1035, 1042-1061</p>
+</div>
+</div>
+</section>

@@ -109,7 +109,7 @@ cd plugins/ark-recall-hook && npm install
   the machine environment**; the operator must add it to the opencode server
   env before the hook can recall anything (without it the hook logs once and
   stays inert).
-- `ARK_MEMORY_URL` — optional; defaults to `http://127.0.0.1:8765`.
+- `ARK_MEMORY_URL` — optional; defaults to `http://127.0.0.1:8765` (set to your memory server's URL when remote).
 
 ## Mock demo (no Arkivum server needed)
 

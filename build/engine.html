@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arkivum Beat Engine — Prototype</title>
+<style>
+/* ============================================================
+   THEME TOKENS  (dark, dev-audience; tier colors per plan §3.5)
+   ============================================================ */
+:root{
+  /* v3 high-contrast palette — every element must read clearly against --bg */
+  --bg:#04070c;
+  --text:#f2f7fc;
+  --accent:#79c0ff;
+  --working:#aab4bf;   /* muted text: min contrast ~7:1 vs --panel */
+  --episodic:#79c0ff;
+  --learned:#d2a8ff;
+  --core:#ffa657;
+  --procedural:#4ac26b;
+  --panel:#1b2431;     /* clearly lighter than --bg */
+  --line:#46536a;      /* visible borders */
+  --panel2:#243044;    /* raised elements / secondary panels */
+  --dim:#7d8894;       /* least-important text, still legible */
+  /* animation contract knobs (overridable per element or per slide) */
+  --anim-ms:450ms;      /* default transition duration */
+  --anim-ease:ease-out;
+  /* fly-in / sweep defaults (element-level style="--fly-x:..." wins) */
+  /* horizontal-ratio canvas knobs (set numerically by JS at boot) */
+  --aspect:16/9;
+  --aspect-r:1.7778;
+  --chrome-y:7.5rem;    /* vertical space reserved for dots + control bar */
+}
+
+/* CONTRAST STANDARD (fragment authors, v3):
+   - Every bordered element uses --line or a token color at >= 1px.
+   - Panels use --panel or --panel2.
+   - No text below --working (or --dim for least-important) except decorative.
+   - No element whose only definition is a background within 15% luminance
+     of its parent — it must also have a border or a token color. */
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:var(--bg);
+  color:var(--text);
+  font-family:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  line-height:1.5;
+  overflow-x:hidden;
+}
+code,.cite{font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;font-size:.85em}
+
+/* ============================================================
+   SLIDE LAYOUT  (fluid, clamp() type, 100svh with fallback)
+   ============================================================ */
+.slide{
+  display:none;
+  overflow:hidden; /* clip transient scaled/flying-in elements (prevents mobile h-overflow) */
+  min-height:100vh;
+  min-height:100svh;
+  padding-inline:clamp(1rem,4vw,3rem);
+  /* top: title room / dots; bottom: control bar chrome (see --chrome-y) */
+  padding-block:3.5rem 4.5rem;
+  align-items:center;
+  justify-content:center;
+}
+.slide.active{display:flex}
+.slide-inner{width:100%;max-width:900px;margin:0 auto}
+
+/* ============================================================
+   CANVAS CONTRACT (v3 horizontal-ratio stage) — do not redefine.
+   The 16:9 content box every slide's content must live in.
+   Vertical handling is set to the ratio of horizontal: width is
+   derived from available height so the whole box always fits the
+   viewport; elements may fade in/out to make room inside it.
+
+   FRAGMENT AUTHORS: wrap all of a slide's content in ONE .canvas
+   div. Internal layout inside .canvas is yours. Anything
+   overflowing .canvas clips — by design: content must fit the
+   ratio box (fade out transient elements instead of spilling).
+   ============================================================ */
+.canvas{
+  aspect-ratio:var(--aspect,16/9);
+  width:min(100%, calc((100svh - var(--chrome-y,7.5rem)) * var(--aspect-r,1.7778)));
+  max-height:calc(100svh - var(--chrome-y,7.5rem));
+  margin-inline:auto;
+  position:relative;
+  overflow:hidden;
+}
+.slide h1{font-size:clamp(1.5rem,5vw,2.75rem);line-height:1.15;margin:0 0 .5em}
+.slide h2{font-size:clamp(1.15rem,3.5vw,1.6rem);margin:0 0 .75em;font-weight:600}
+.slide p{font-size:clamp(.9rem,2.5vw,1.05rem);margin:.4em 0}
+.cite{color:var(--working);display:block;margin-top:1.5em}
+.demo-svg{width:100%;height:auto;display:block;margin:1rem 0}
+
+/* placeholder demo boxes */
+.box{
+  display:inline-block;
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:.6rem 1rem;
+  background:var(--panel);
+  margin:.3rem;
+  font-size:clamp(.85rem,2.5vw,1rem);
+}
+.t-working{border-color:var(--working)}
+.t-episodic{border-color:var(--episodic);color:var(--episodic)}
+.t-learned{border-color:var(--learned);color:var(--learned)}
+.t-core{border-color:var(--core);color:var(--core)}
+.t-procedural{border-color:var(--procedural);color:var(--procedural)}
+.badge{
+  display:inline-block;border-radius:999px;padding:.35rem .9rem;
+  border:2px solid var(--core);color:var(--core);font-weight:700;
+  letter-spacing:.04em;
+}
+
+/* ============================================================
+   ANIM CONTRACT — hidden-state base.
+   Every [data-beat] element starts invisible. Beat classes
+   .b1 ... .bN are added cumulatively to the <section> by the
+   scheduler; generated rules (see JS "ANIM" section) flip each
+   element to its final state when its beat class is present.
+   Authors may override --fly-x / --fly-y / --sweep-x / --anim-ms
+   on any element or ancestor.
+   ============================================================ */
+[data-beat]{
+  opacity:0;
+  transition:opacity var(--anim-ms) var(--anim-ease),
+             transform var(--anim-ms) var(--anim-ease);
+}
+[data-anim="fly-in"]{transform:translate(var(--fly-x,0px),var(--fly-y,-24px))}
+[data-anim="grow"]{transform:scale(.6)}
+[data-anim="sweep"]{transform:translateX(var(--sweep-x,120px))}
+[data-anim="stamp"]{
+  transform:scale(1.4);
+  /* fast with slight settle (back-out overshoot) */
+  transition:opacity 200ms ease-out,
+             transform 320ms cubic-bezier(.34,1.56,.64,1);
+}
+[data-anim="draw"]{
+  stroke-dasharray:1;
+  stroke-dashoffset:1;
+  transition:opacity var(--anim-ms) var(--anim-ease),
+             stroke-dashoffset var(--anim-ms) var(--anim-ease);
+}
+/* morph: stacked variants in one grid cell; first variant shows
+   before the beat, all later variants crossfade in on the beat */
+[data-anim="morph"]{display:grid}
+[data-anim="morph"]>*{grid-area:1/1;transition:opacity var(--anim-ms) var(--anim-ease)}
+[data-anim="morph"]>.mv{opacity:0}
+[data-anim="morph"]>.mv:first-child{opacity:1}
+/* SVG elements need a local transform origin for scale anims */
+svg [data-anim]{transform-box:fill-box;transform-origin:center}
+
+/* ============================================================
+   CHROME: progress bar + dot nav + prev/pause/next control bar
+   ============================================================ */
+#progress{
+  position:fixed;top:0;left:0;right:0;height:3px;
+  background:var(--line);z-index:10;
+}
+#progress-fill{
+  height:100%;width:0;background:var(--accent);
+  transition:width .3s ease-out;
+}
+#dots{
+  position:fixed;bottom:calc(64px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);
+  display:flex;gap:10px;z-index:10;padding:6px;
+}
+#dots button{
+  width:12px;height:12px;border-radius:50%;padding:0;cursor:pointer;
+  border:1px solid var(--working);background:transparent;
+}
+#dots button[aria-current="true"]{background:var(--accent);border-color:var(--accent)}
+#hint{
+  position:fixed;bottom:calc(88px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);
+  color:var(--dim);font-size:.72rem;white-space:nowrap;z-index:10;
+  pointer-events:none;
+}
+/* --- v3 control bar (Prev / Pause / Next) ---
+   Bottom-center, above safe-area; .canvas --chrome-y reserves
+   vertical room for this bar + dots. Buttons are >=40px touch
+   targets, --panel bg + --line border + --text color. */
+#controls{
+  position:fixed;
+  bottom:calc(10px + env(safe-area-inset-bottom,0px));
+  left:50%;transform:translateX(-50%);
+  display:flex;gap:.5rem;z-index:10;
+}
+#controls button{
+  min-width:44px;min-height:40px;
+  padding:.35rem .9rem;
+  font:inherit;font-size:.85rem;
+  color:var(--text);
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:8px;
+  cursor:pointer;
+  touch-action:manipulation;
+}
+#controls button:hover{background:var(--panel2);border-color:var(--working)}
+#controls button:active{transform:scale(.97)}
+#controls button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* ============================================================
+   REDUCED MOTION: no transitions anywhere; the scheduler adds
+   all beat classes at once so the final composed state renders
+   immediately. Autoplay slide advance still works.
+   ============================================================ */
+@media (prefers-reduced-motion: reduce){
+  [data-beat],[data-beat] *,#progress-fill{transition:none !important}
+}
+
+/* === v2 shared contract (WP-B): .tnote / .twop / .beatline — do not redefine in fragments === */
+/* Owner contract: these primitives ship ONCE, here. Slide fragments
+   (slides-a/b/c) compose them but must not redefine any selector below.
+   Zero ids, zero external resources. Colors come from :root tokens; the
+   rgba() glow values mirror --core (#ffa657) because box-shadow needs an
+   alpha channel and no token variant exists. */
+
+/* --- .tnote : the recurring amber "Tuesday note" memory card ---
+   Size- and position-agnostic: authors place it (flex child, absolute
+   stage, anywhere); this class never sets position or size. Story states
+   are opt-in modifier classes combined with the existing bN mechanism,
+   e.g. class="tnote is-glow" on a [data-beat] element.
+   Children: .tnote-body = content line, .tnote-meta = tiny metadata line. */
+.tnote{
+  font-family:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+  background:var(--panel);
+  border:1px solid var(--core);
+  border-radius:6px;
+  padding:.55rem .8rem;
+  box-shadow:0 0 0 1px rgba(255,166,87,.15),0 0 12px rgba(255,166,87,.18);
+  /* cheap-state transitions only — no layout properties animate */
+  transition:border-color var(--anim-ms) var(--anim-ease),
+             box-shadow var(--anim-ms) var(--anim-ease),
+             opacity var(--anim-ms) var(--anim-ease);
+}
+.tnote .tnote-body{font-size:.85rem;color:var(--text);line-height:1.4}
+.tnote .tnote-meta{font-size:.65rem;color:var(--working);margin-top:.3rem;letter-spacing:.03em}
+/* dimmed / hidden-from-reads state (tombstone slide) */
+.tnote.is-dim{
+  opacity:.4;
+  border-color:var(--line);
+  box-shadow:none;
+}
+/* merged / superseded look (dupes slide): muted border + small tag */
+.tnote.is-fused{
+  opacity:.85;
+  border-color:var(--line);
+  box-shadow:none;
+}
+.tnote.is-fused::after{
+  content:"merged"; /* minimal tag text; authors may override */
+  display:inline-block;
+  margin-left:.5rem;
+  padding:.05rem .45rem;
+  border:1px solid var(--line);
+  border-radius:999px;
+  font-size:.6rem;
+  color:var(--working);
+}
+/* highlighted / surfaced state (recall slide): stronger amber glow */
+.tnote.is-glow{
+  border-color:var(--core);
+  box-shadow:0 0 0 1px rgba(255,166,87,.4),0 0 24px rgba(255,166,87,.5);
+}
+
+/* --- .twop : two-panel scene container (problem + summary slides) ---
+   .twop-panel gets border/panel/padding/min-width:0 and stacks to column
+   under 640px. is-before / is-after add a header accent plus an optional
+   label slot fed by the panel's data-label attribute. .twop-arrow is a
+   divider that fades in (opacity only, no movement) on the "Wednesday"
+   beat: tag it data-beat and the engine's generated rule reveals it. */
+.twop{display:flex;gap:1rem;align-items:stretch;width:100%}
+.twop-panel{
+  flex:1;
+  min-width:0; /* let panels shrink inside the flex row without overflow */
+  background:var(--panel);
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:1rem;
+}
+.twop-panel.is-before{border-top:2px solid #f85149} /* muted red; no token exists for it */
+.twop-panel.is-after{border-top:2px solid var(--procedural)} /* green accent */
+.twop-panel[data-label].is-before::before,
+.twop-panel[data-label].is-after::before{
+  content:attr(data-label);
+  display:block;
+  font-size:.7rem;
+  font-weight:700;
+  letter-spacing:.06em;
+  text-transform:uppercase;
+  margin-bottom:.6rem;
+}
+.twop-panel[data-label].is-before::before{color:#f85149}
+.twop-panel[data-label].is-after::before{color:var(--procedural)}
+.twop-arrow{
+  flex:0 0 auto;
+  align-self:center;
+  color:var(--working);
+  font-size:1.25rem;
+  opacity:0;
+  /* opacity only — intentionally overrides the [data-beat] transform transition */
+  transition:opacity var(--anim-ms) var(--anim-ease);
+}
+@media (max-width:640px){
+  .twop{flex-direction:column}
+}
+
+/* --- .beatline : beat-tagged caption line (replaces per-slide prose) ---
+   Small muted caption, hidden by default, fades in over .4s. The reveal
+   is scoped BY THE SLIDE AUTHOR because bN numbers are slide-specific:
+   each fragment adds its own rule scoping section[data-slide="NAME"] plus
+   the matching .bK beat class, setting .beatline opacity to 1.
+   Do NOT ship a broad ".bK .beatline" rule — here or in fragments. */
+.beatline{
+  font-size:.8rem;
+  color:var(--working); /* footnote palette token */
+  max-width:60ch;
+  margin:.5em 0;
+  opacity:0;
+  transition:opacity .4s ease;
+}
+
+/* reduced motion: contract primitives join the deck-wide no-transition contract */
+@media (prefers-reduced-motion: reduce){
+  .tnote,.twop-arrow,.beatline{transition:none}
+}
+</style>
+</head>
+<body>
+
+<div id="progress" role="presentation"><div id="progress-fill"></div></div>
+
+<main id="deck" aria-live="off">
+
+  <!-- ================= DEMO SLIDE A: fly-in / fade / grow ================= -->
+  <section class="slide" data-slide="demo-a" aria-roledescription="slide" aria-label="Demo A: fly-in, fade, grow">
+    <div class="slide-inner">
+      <h1 data-beat="1" data-anim="fly-in">Demo A — Fly-in &amp; Fade</h1>
+      <h2 data-beat="2" data-anim="fade">Placeholder copy: elements tagged <code>data-beat</code> reveal on schedule.</h2>
+      <p>
+        <span class="box t-working" data-beat="3" data-anim="fly-in">working (TTL)</span>
+        <span class="box t-episodic" data-beat="3" data-anim="fly-in" style="--fly-x:-40px;--fly-y:0px">episodic</span>
+      </p>
+      <p>
+        <span class="box t-learned" data-beat="4" data-anim="grow">learned</span>
+      </p>
+      <p data-beat="5" data-anim="fade" style="--fly-y:12px">
+        <span class="box">Beat 5: fade with custom <code>--fly-y</code> offset.</span>
+      </p>
+      <span class="cite">placeholder — engine test only</span>
+    </div>
+  </section>
+
+  <!-- ================= DEMO SLIDE B: grow / sweep / stamp ================= -->
+  <section class="slide" data-slide="demo-b" aria-roledescription="slide" aria-label="Demo B: grow, sweep, stamp">
+    <div class="slide-inner">
+      <h1 data-beat="1" data-anim="fade">Demo B — Grow, Sweep, Stamp</h1>
+      <p>
+        <span class="box t-procedural" data-beat="2" data-anim="grow">grow: scale(.6) → 1</span>
+      </p>
+      <p>
+        <span class="box t-core" data-beat="3" data-anim="sweep" style="--sweep-x:-160px">sweep: translateX across</span>
+      </p>
+      <p>
+        <span class="badge" data-beat="4" data-anim="stamp">STAMPED</span>
+      </p>
+      <p data-beat="5" data-anim="fly-in">Beat 5 wraps up this slide; autoplay advances next.</p>
+      <span class="cite">placeholder — engine test only</span>
+    </div>
+  </section>
+
+  <!-- ================= DEMO SLIDE C: draw + morph ================= -->
+  <section class="slide" data-slide="demo-c" aria-roledescription="slide" aria-label="Demo C: draw and morph">
+    <div class="slide-inner">
+      <h1 data-beat="1" data-anim="fade">Demo C — Draw &amp; Morph</h1>
+      <svg class="demo-svg" viewBox="0 0 320 90" role="img" aria-label="Two nodes connected by a drawn line">
+        <circle cx="50" cy="45" r="18" fill="none" stroke="#79c0ff" stroke-width="3"
+                data-beat="2" data-anim="grow"/>
+        <circle cx="270" cy="45" r="18" fill="none" stroke="#d2a8ff" stroke-width="3"
+                data-beat="2" data-anim="grow"/>
+        <path d="M68 45 H252" fill="none" stroke="#4ac26b" stroke-width="3" pathLength="1"
+              data-beat="3" data-anim="draw"/>
+      </svg>
+      <div data-beat="4" data-anim="morph" style="max-width:420px">
+        <div class="mv box"><code>raw: "sk-…secret…"</code></div>
+        <div class="mv box t-core"><code>[REDACTED:API_KEY]</code></div>
+      </div>
+      <p data-beat="5" data-anim="fade">Beat 5: morph crossfaded stacked variants above.</p>
+      <span class="cite">placeholder — engine test only</span>
+    </div>
+  </section>
+
+</main>
+
+<nav id="dots" aria-label="Slide navigation"></nav>
+<!-- v3 control bar: Prev / Pause-Play / Next. Pause state persists
+     across slide changes (a slide entered while paused starts paused).
+     Space bar also toggles pause. -->
+<div id="controls" role="group" aria-label="Playback controls">
+  <button type="button" class="ctl ctl-prev" aria-label="Previous slide">‹ Prev</button>
+  <button type="button" class="ctl ctl-pause" aria-label="Pause autoplay" aria-pressed="false">⏸ Pause</button>
+  <button type="button" class="ctl ctl-next" aria-label="Next slide">Next ›</button>
+</div>
+<div id="hint" aria-hidden="true">← → keys · space pause · swipe · dots</div>
+
+<script>
+"use strict";
+/* ============================================================
+   CONFIG — the only timing knob. No URL query surface.
+   slides: per-slide array of beat-gap durations in ms.
+   CONFIG.slides[id][n-1] = delay BEFORE beat n+1 (i.e. the gap
+   between beat n and beat n+1). Missing entries fall back to
+   CONFIG.beatMs.
+   v3: gaps are reading-aware — see beatDelay() — and `aspect`
+   drives the horizontal-ratio .canvas contract (CSS vars are
+   written at boot by applyAspect()).
+   ============================================================ */
+const CONFIG = {
+  autoplay: true,
+  beatMs: 900,                 // default gap between beats
+  advanceAfterLastBeat: 6000,  // dwell pause before auto-advance
+  aspect: "16/9",              // .canvas ratio; string used for CSS var --aspect
+  readingWps: 3,               // words per second for technical prose
+  minBeatMs: 2800,             // floor for any beat that reveals readable text
+  slides: {
+    "demo-a": [700, 900, 1100, 800, 900],
+    "demo-b": [800, 1000, 900, 1200, 900],
+    "demo-c": [700, 900, 1300, 1000, 900],
+  },
+};
+
+/* ============================================================
+   SCHEDULER
+   Discovers slides in DOM order, computes per-slide max beat,
+   generates the .bN reveal CSS, then runs the beat loop:
+   beat 1 shows immediately on slide entry; the gap before beat
+   n+1 is max(CONFIG gap, reading time of beat n+1's text,
+   CONFIG.minBeatMs when that text is non-empty) — reading-aware
+   pacing. After the last beat, autoplay schedules the next slide
+   after max(CONFIG.advanceAfterLastBeat, last beat's reading
+   time + 1200). Any pending timer is cancelled on manual
+   navigation (replay from scratch on re-entry), paused/resumed
+   with document visibility, and held entirely while userPaused
+   (Prev/Next/Space control bar; pause survives slide changes).
+   ============================================================ */
+const slides = Array.from(document.querySelectorAll("section.slide[data-slide]"));
+const progressFill = document.getElementById("progress-fill");
+const dotsNav = document.getElementById("dots");
+const beatStyle = document.createElement("style");
+beatStyle.id = "beat-css";
+document.head.appendChild(beatStyle);
+
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// Per-slide metadata discovered at init.
+const metas = slides.map((el) => {
+  let max = 0;
+  el.querySelectorAll("[data-beat]").forEach((node) => {
+    const n = parseInt(node.getAttribute("data-beat"), 10);
+    if (Number.isFinite(n) && n > max) max = n;
+  });
+  return { el, id: el.getAttribute("data-slide"), max };
+});
+
+let current = 0;   // active slide index
+let beatIndex = 0; // highest beat shown on the active slide (0 = none)
+let userPaused = false; // Prev/Next bar + Space toggle; survives slide changes
+
+/* --- single-slot pausable timer (beat chain + dwell advance) --- */
+let pending = null; // { fn, remaining, id, running, t0 }
+const now = () => performance.now();
+
+function later(fn, ms) {
+  clearPending();
+  pending = { fn, remaining: ms, running: true, t0: now(), id: setTimeout(firePending, ms) };
+}
+function firePending() {
+  const p = pending;
+  pending = null;
+  if (p) p.fn();
+}
+function clearPending() {
+  if (pending) { clearTimeout(pending.id); pending = null; }
+}
+function pausePending() {
+  const p = pending;
+  if (p && p.running) {
+    clearTimeout(p.id);
+    p.remaining = Math.max(0, p.remaining - (now() - p.t0));
+    p.running = false;
+  }
+}
+function resumePending() {
+  const p = pending;
+  if (p && !p.running) {
+    p.t0 = now();
+    p.id = setTimeout(firePending, p.remaining);
+    p.running = true;
+  }
+}
+
+/* --- reading-aware pacing -------------------------------------
+   Word count runs once per beat and must never throw when a
+   section is missing. Elements matching [data-beat="N"] inside
+   the active section supply the text (this includes any
+   .beatline[data-beat] captions in that group). Nested
+   same-beat descendants are skipped: the ancestor's textContent
+   already includes them. */
+function readableWords(section, beatN) {
+  if (!section || !beatN) return 0;
+  let nodes;
+  try { nodes = section.querySelectorAll('[data-beat="' + beatN + '"]'); }
+  catch (err) { return 0; }
+  let words = 0;
+  nodes.forEach((node) => {
+    const parent = node.parentElement;
+    if (parent && parent.closest && parent.closest('[data-beat="' + beatN + '"]')) return;
+    const t = (node.textContent || "").trim();
+    if (t) words += t.split(/\s+/).length;
+  });
+  return words;
+}
+
+function beatReadingMs(section, beatN) {
+  const words = readableWords(section, beatN);
+  if (words === 0) return 0;
+  return Math.ceil(words / CONFIG.readingWps) * 1000;
+}
+
+/* --- beat flow --- */
+function beatDelay(beatN) {
+  const arr = CONFIG.slides[metas[current].id];
+  const d = arr ? arr[beatN - 1] : undefined;
+  const configGap = (typeof d === "number" && d >= 0) ? d : CONFIG.beatMs;
+  // Time needed to read the text revealed BY beat n+1; beats with
+  // no readable text (pure graphics) keep the CONFIG gap.
+  const readingMs = beatReadingMs(metas[current].el, beatN + 1);
+  const floor = readingMs > 0 ? Math.max(readingMs, CONFIG.minBeatMs) : 0;
+  return Math.max(configGap, floor);
+}
+
+/* dwell after the last beat: config value or reading time + 1200 */
+function dwellMs(lastBeatN) {
+  const readingMs = beatReadingMs(metas[current].el, lastBeatN);
+  return Math.max(CONFIG.advanceAfterLastBeat, readingMs + 1200);
+}
+
+function showBeatImmediate(n) {
+  const { el, max } = metas[current];
+  beatIndex = n;
+  if (reducedMotion) {
+    // Final composed state immediately; timers still run so the
+    // progress bar and autoplay advance stay consistent.
+    for (let k = 1; k <= max; k++) el.classList.add("b" + k);
+  } else {
+    el.classList.add("b" + n);
+  }
+  updateProgress();
+}
+
+function showBeat(n) {
+  const { max } = metas[current];
+  showBeatImmediate(n);
+  if (n < max) {
+    later(() => showBeat(n + 1), beatDelay(n));
+  } else if (CONFIG.autoplay && !userPaused) {
+    later(() => startSlide(current + 1, false), dwellMs(max));
+  }
+}
+
+function startSlide(index, manual) {
+  if (!metas.length) return;
+  current = ((index % metas.length) + metas.length) % metas.length; // wrap
+  clearPending(); // manual nav cancels any pending beat/dwell timer
+
+  const { el, max } = metas[current];
+  // Reset all beat classes so beats replay from scratch on re-entry.
+  for (let n = 1; n <= max; n++) el.classList.remove("b" + n);
+  beatIndex = 0;
+  updateNav();
+
+  // Force reflow so re-added classes retrigger transitions.
+  void el.offsetWidth;
+
+  if (max === 0) {
+    // Slide without beats: still respect autoplay dwell (held if paused).
+    updateProgress();
+    if (CONFIG.autoplay && !userPaused) later(() => startSlide(current + 1, false), dwellMs(0));
+    return;
+  }
+  if (userPaused) {
+    // DOCUMENTED CHOICE: pause state survives slide changes. The slide
+    // entered while paused shows its first beat immediately, but the
+    // beat chain and autoplay dwell do NOT start; resumeFromPause()
+    // picks up from beat 2 (or the full dwell after the last beat).
+    showBeatImmediate(1);
+    return;
+  }
+  showBeat(1); // beat 1 is immediate; gaps follow reading-aware pacing
+}
+
+/* --- pause / resume (control bar + Space key) --- */
+function togglePause() {
+  userPaused = !userPaused;
+  if (userPaused) {
+    pausePending(); // freezes any mid-beat-chain or dwell timer
+  } else {
+    resumeFromPause();
+  }
+  updatePauseBtn();
+}
+
+function resumeFromPause() {
+  clearPending();
+  if (!CONFIG.autoplay) return;
+  const { max } = metas[current];
+  // CHOICE: on resume we re-schedule the FULL interval from the resume
+  // moment (full beat gap or full dwell) instead of the frozen
+  // remainder — simpler and predictable.
+  if (max === 0 || beatIndex >= max) {
+    later(() => startSlide(current + 1, false), dwellMs(max));
+  } else if (beatIndex > 0) {
+    later(() => showBeat(beatIndex + 1), beatDelay(beatIndex));
+  }
+}
+
+/* ============================================================
+   NAV — keyboard, dots, touch swipe, progress bar, visibility.
+   Sandbox-safe: touches nothing outside this document; never
+   reaches parent/top frames and uses no navigation APIs.
+   ============================================================ */
+function updateNav() {
+  metas.forEach((m, i) => {
+    const active = i === current;
+    m.el.classList.toggle("active", active);
+    m.el.setAttribute("aria-hidden", active ? "false" : "true");
+  });
+  Array.from(dotsNav.children).forEach((btn, i) => {
+    btn.setAttribute("aria-current", i === current ? "true" : "false");
+  });
+  updateProgress();
+}
+
+function updateProgress() {
+  const { max } = metas[current] || { max: 0 };
+  const pct = max > 0 ? Math.round((beatIndex / max) * 100) : 0;
+  progressFill.style.width = pct + "%";
+}
+
+function buildDots() {
+  metas.forEach((m, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("aria-label", "Go to slide " + (i + 1) + " of " + metas.length + " (" + m.id + ")");
+    b.addEventListener("click", () => startSlide(i, true));
+    dotsNav.appendChild(b);
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight") {
+    e.preventDefault();
+    startSlide(current + 1, true);
+  } else if (e.key === " " || e.key === "Spacebar") {
+    // Space toggles pause (v3); preventDefault avoids page scroll.
+    e.preventDefault();
+    togglePause();
+  } else if (e.key === "ArrowLeft") {
+    e.preventDefault();
+    startSlide(current - 1, true);
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    startSlide(0, true);
+  } else if (e.key === "End") {
+    e.preventDefault();
+    startSlide(metas.length - 1, true);
+  }
+});
+
+let touchX = null, touchY = null;
+document.addEventListener("touchstart", (e) => {
+  touchX = e.touches[0].clientX;
+  touchY = e.touches[0].clientY;
+}, { passive: true });
+document.addEventListener("touchend", (e) => {
+  if (touchX === null) return;
+  const dx = e.changedTouches[0].clientX - touchX;
+  const dy = e.changedTouches[0].clientY - touchY;
+  touchX = touchY = null;
+  if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    startSlide(dx < 0 ? current + 1 : current - 1, true);
+  }
+}, { passive: true });
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) pausePending();
+  else if (!userPaused) resumePending(); // user pause outranks visibility resume
+});
+
+/* --- v3 control bar: Prev / Pause-Play / Next --- */
+const ctlPrev = document.querySelector(".ctl-prev");
+const ctlPause = document.querySelector(".ctl-pause");
+const ctlNext = document.querySelector(".ctl-next");
+ctlPrev.addEventListener("click", () => startSlide(current - 1, true));
+ctlNext.addEventListener("click", () => startSlide(current + 1, true));
+ctlPause.addEventListener("click", () => togglePause());
+
+function updatePauseBtn() {
+  ctlPause.textContent = userPaused ? "▶ Play" : "⏸ Pause";
+  ctlPause.setAttribute("aria-label", userPaused ? "Resume autoplay" : "Pause autoplay");
+  ctlPause.setAttribute("aria-pressed", userPaused ? "true" : "false");
+}
+
+/* ============================================================
+   ANIM — generated beat-reveal CSS.
+   Contract per beat number N (1..max across all slides):
+     .bN [data-beat="N"]                         -> opacity 1
+     ... [data-anim="fly-in|grow|sweep|stamp"]   -> transform none
+     ... [data-anim="draw"]                      -> dashoffset 0
+     ... [data-anim="morph"] > .mv:first-child   -> opacity 0
+     ... [data-anim="morph"] > .mv ~ .mv         -> opacity 1
+   Beat classes accumulate on the section, so earlier beats stay
+   revealed as later beats arrive.
+   ============================================================ */
+function buildBeatCss() {
+  let globalMax = 0;
+  metas.forEach((m) => { if (m.max > globalMax) globalMax = m.max; });
+  let css = "";
+  for (let n = 1; n <= globalMax; n++) {
+    const base = ".b" + n + ' [data-beat="' + n + '"]';
+    css += base + "{opacity:1}";
+    css += base + '[data-anim="fly-in"],' +
+           base + '[data-anim="grow"],' +
+           base + '[data-anim="sweep"],' +
+           base + '[data-anim="stamp"]{transform:none}';
+    css += base + '[data-anim="draw"]{stroke-dashoffset:0}';
+    css += base + '[data-anim="morph"]>.mv:first-child{opacity:0}';
+    css += base + '[data-anim="morph"]>.mv~.mv{opacity:1}';
+  }
+  beatStyle.textContent = css;
+}
+
+/* --- boot --- */
+function applyAspect() {
+  // Write the .canvas ratio vars: --aspect (string, e.g. "16/9") for
+  // aspect-ratio, and numeric --aspect-r for width math.
+  const root = document.documentElement;
+  root.style.setProperty("--aspect", CONFIG.aspect);
+  const parts = String(CONFIG.aspect).split("/");
+  const w = parseFloat(parts[0]);
+  const h = parseFloat(parts[1]);
+  const r = (h > 0 && w > 0) ? (w / h) : 1.7778;
+  root.style.setProperty("--aspect-r", r.toFixed(4));
+}
+
+applyAspect();
+buildBeatCss();
+buildDots();
+updatePauseBtn();
+startSlide(0, false);
+</script>
+</body>
+</html>

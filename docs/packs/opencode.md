@@ -4,7 +4,7 @@
 ## What this is
 
 This pack wires opencode into the shared Arkivum memory: one SQLite WAL on
-`memory-server` at `http://127.0.0.1:8765`, shared by every agent via REST, MCP,
+the memory server (`ARK_MEMORY_URL`, default `http://127.0.0.1:8765`), shared by every agent via REST, MCP,
 and a stdlib-only hook. Canonical record schema: [../record_schema.md](../record_schema.md)
 — not restated here.
 
@@ -13,8 +13,10 @@ and a stdlib-only hook. Canonical record schema: [../record_schema.md](../record
 One-line installer (any OS, hook + MCP + skill for all detected frameworks):
 
 ```bash
+# The URL below is the on-server default (ARK_MEMORY_URL); replace it with
+# your memory server's URL when installing from another machine.
 python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
-# fallback if memory-server not reachable:
+# fallback if the memory server is not reachable:
 python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
 ```
 
@@ -36,7 +38,7 @@ paths):
 
 ```bash
 python -m ark_memory.hook --boot --namespace world --limit 10   # once per session
-python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
+python -m ark_memory.hook --prompt "how to deploy FastAPI on the memory server"
 ```
 
 Then in prompt just say `recall`/`remember`/`boot`, or let the hook inject.
@@ -54,7 +56,7 @@ Verified against the live `~/.config/opencode/opencode.jsonc` (key redacted; V2 
       "environment": {
         "ARK_MEMORY_URL": "http://127.0.0.1:8765",
         "ARK_API_KEY": "<shared-server-key>",
-        "PYTHONPATH": "D:\\dev-workstation\\Arkivum"
+        "PYTHONPATH": "<REPO_PATH>"
       },
       "enabled": true
     }
@@ -76,7 +78,7 @@ export ARK_MEMORY_URL=http://127.0.0.1:8765   # pwsh: $env:ARK_MEMORY_URL='...'
 python -m ark_memory.hook --boot --namespace world --limit 10
 
 # recall (BM25 AND, ~15ms)
-python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
+python -m ark_memory.hook --prompt "how to deploy FastAPI on the memory server"
 curl "http://127.0.0.1:8765/api/recall?q=hello&namespace=world&limit=5"
 
 # remember (single)

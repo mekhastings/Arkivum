@@ -180,10 +180,10 @@ client retain (POST /api/retain | /api/retain_batch)
 
 ## 4. Glossary (written for a fresh agent with zero institutional knowledge)
 
-- **memory-server** — The single LAN server that hosts the shared memory: a
-  systemd service (`ark-memory.service`) on an HDD running one SQLite WAL
-  database. One writer, many readers; all clients go through the REST API at
-  `127.0.0.1:8765`, never the file directly (`AGENTS.md`).
+- **memory server** — The single server that hosts the shared memory: a
+  systemd service (`ark-memory.service`) running one SQLite WAL database. One
+  writer, many readers; all clients use the REST API at `127.0.0.1:8765`
+  (`ARK_MEMORY_URL` default), never the file directly (`AGENTS.md`).
 - **harness** — A client-declared provenance label (`opencode`, `codex`,
   `claude`, ...) recorded verbatim on retain (`models.py:27-30`). It is an
   honest label only — authentication is the shared API key, not device-level

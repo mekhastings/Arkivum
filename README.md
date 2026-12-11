@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy%20memory-server" alt="deploy"/></a>
+  <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy" alt="deploy"/></a>
   <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
   <img src="https://img.shields.io/badge/tests-191%20passed%20%2B%201%20xfail-success" alt="tests"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
@@ -24,13 +24,17 @@
   <code>REST @ :8765/api/*</code> • <code>MCP @ :8765/mcp</code> • <code>hook @ :8765/hook.py</code> • <code>UI @ :8765/ui</code> • <code>hook stdlib only</code>
 </p>
 
+<p align="center">
+  <b>▶ <a href="docs/arkivum-tour.html">Animated architecture tour</a></b> — 12 self-contained slides (works offline, no CDN) · <a href="docs/arkivum-tour-embed.md">embed guide</a>
+</p>
+
 ---
 
 ### The problem it fixes
 
 > You did work from a different agent (technically) yet you know nothing.
 
-`memory-server` is the single writer `systemd ark-memory.service` on `HDD 93GB free` `wlan0 wifi`. Every client (`MacBook Air`, `opencode`, `codex`, `claude`, `WSL`, `Windows`) does `GET /api/recall` via `http://127.0.0.1:8765` — never opens the file directly. One `memory.db` `WAL` `synchronous=NORMAL`, many readers.
+The memory server is the single writer `systemd ark-memory.service` on spinning HDD. Every client (`opencode`, `codex`, `claude`, `WSL`, `Windows`) does `GET /api/recall` via `http://127.0.0.1:8765` (set `ARK_MEMORY_URL` for remote) — never opens the file directly. One `memory.db` `WAL` `synchronous=NORMAL`, many readers.
 
 ---
 
@@ -38,9 +42,9 @@
 
 ```mermaid
 graph LR
-  A[MacBook Air<br/>opencode] -- MCP stdio<br/>python -m ark_memory.mcp --> C
+  A[agent machine<br/>opencode] -- MCP stdio<br/>python -m ark_memory.mcp --> C
   B[WSL / Windows<br/>muse] -- REST<br/>POST /api/retain --> C
-  C[memory-server:8765<br/>FastAPI + aiosqlite<br/>WAL] --> D[(memory.db<br/>+ memories_fts<br/>+ entities/links)]
+  C[memory server :8765<br/>FastAPI + aiosqlite<br/>WAL] --> D[(memory.db<br/>+ memories_fts<br/>+ entities/links)]
   D --> E[tmpfs 512M scratch]
   C --> F[/mcp<br/>Streamable HTTP]
   C --> G[/ui<br/>force-graph 150KB]
@@ -62,7 +66,7 @@ graph LR
 
 **Graph is windowed:** `GET /api/graph/ego?center=coding:fastapi&hops=2&limit=80` runs `WITH RECURSIVE bfs (...)` `ark_memory/app.py:209` and returns only 80-150 nodes/edges. Click a node -> new center -> next window. Never serializes 1000+.
 
-**HDD tuning for `memory-server` spinning disk:**
+**HDD tuning for spinning disk:**
 `journal_mode=WAL; synchronous=NORMAL; temp_store=MEMORY; cache_size=-8192; journal_size_limit=32MB` `ark_memory/db.py:9` + `systemd MemoryMax=600M CPUQuota=35% IOWeight=10 Nice=10` `deploy/ark-memory.service:17` + `cron-nightly.sh` `ionice -c3` when `Runner.Listener` idle.
 
 ---
@@ -70,7 +74,7 @@ graph LR
 ### Flash demo
 
 ```bash
-# any machine on 192.168.x
+# any machine that can reach the memory server (default: localhost)
 # kind=core gates the stored tier; a client-set tier core/procedural is ignored (D5)
 curl -X POST http://127.0.0.1:8765/api/retain -H 'Content-Type: application/json' \
   -d '{"namespace":"world","content":"I prefer dark mode, 2-space, no emoji","kind":"core"}'
@@ -88,7 +92,7 @@ curl "http://127.0.0.1:8765/api/graph/ego?center=coding:fastapi&hops=2&limit=80"
 ```bash
 export ARK_MEMORY_URL=http://127.0.0.1:8765
 python -m ark_memory.hook --boot --namespace world --limit 10
-python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
+python -m ark_memory.hook --prompt "how to deploy FastAPI on the memory server"
 # Relevant memories:
 # - [episodic] coding: deploy FastAPI with SQLite WAL ...
 ```
@@ -97,7 +101,7 @@ python -m ark_memory.hook --prompt "how to deploy FastAPI on memory-server"
 
 - **Hit counters (v6):** `/api/recall` and `/api/boot` bump `recall_hits` / `last_recalled_at` on returned rows -- internal counters, not in response shapes (visible via `/export`; `docs/record_schema.md:46-47,59-62`).
 - **Task-completion digests:** `python -m ark_memory.hook --digest "2-4 sentence distillation"` -> kind `digest`, tier `working`, TTL 7d (`ARK_DIGEST_TTL` overrides), spools offline (`ark_memory/hook.py:421`).
-- **Nightly digest promotion:** `scripts/nightly_promotion.py` promotes digests with `recall_hits>=1` (in TTL window) `working`->`episodic`; cron `25 3 * * *`, operator-installed (`SETUP_memory-server.md:96`).
+- **Nightly digest promotion:** `scripts/nightly_promotion.py` promotes digests with `recall_hits>=1` (in TTL window) `working`->`episodic`; cron `25 3 * * *`, operator-installed (`SETUP.md:111`).
 - **opencode plugin spike (optional, NOT wired by default):** `plugins/ark-recall-hook/` injects advisory recalls at `execute.before` (advisory-late, never blocks); own Node suite `node --test plugins/ark-recall-hook/tests.mjs` (20 tests, Node 22+).
 
 **MCP (any agent):**
@@ -107,6 +111,16 @@ python -m ark_memory.mcp --stdio          # stdio, proxies to ARK_MEMORY_URL
 python -m ark_memory.mcp --http --port 8766  # http://localhost:8766/mcp
 # opencode: see .agents/skills/ark-memory/SKILL.md
 ```
+
+**Configuration (env):**
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `ARK_MEMORY_URL` | `http://127.0.0.1:8765` | Memory server base URL for hook/MCP/REST clients; set to the server's URL when remote. |
+| `ARK_EMBEDDING_URL` | unset (BM25-only fallback) | OpenAI-protocol `/v1/embeddings` endpoint for vector recall (server-side). |
+| `ARK_DB` | `./memory.db` | Direct SQLite path (same-box/tests only; skips the HTTP hop). |
+| `ARK_DATA_DIR` | server deployment dir | Server data directory holding `memory.db`, scratch, venv. |
+| `ARK_API_KEY` | empty (open mode) | `X-API-Key` / `Authorization: Bearer` secret; required when the server enforces keys. |
 
 ---
 
@@ -120,7 +134,7 @@ python -m ark_memory.seed_data
 
 This will populate `user_prefs`, `session_context`, and `global_facts` namespaces with memories in `working`, `episodic`, `learned`, `core`, and `procedural` tiers.
 
-#### A. Same box as agents (agents + memory on one machine, e.g. `memory-server` or `localhost`)
+#### A. Same box as agents (agents + memory on one machine, e.g. `localhost`)
 
 Ideal for single dev box or CI.
 
@@ -138,33 +152,34 @@ python -m ark_memory.hook --prompt "hello"  # uses 127.0.0.1 via ARK_MEMORY_URL 
 
 `agents` on same box set `ARK_MEMORY_URL=http://127.0.0.1:8765` or just `ARK_DB=./memory.db` (direct, no HTTP hop for tests).
 
-#### B. Remote to agents (memory on `memory-server`, agents on MacBook/WSL/Windows) - recommended
+#### B. Remote to agents (memory on a memory server, agents anywhere) - recommended
 
-`memory-server` is the single writer, agents are many readers. All share same WAL.
+The memory server is the single writer, agents are many readers. All share same WAL.
 
-**On `memory-server` (one-time):**
+**On the memory server (one-time):**
 
 ```bash
-ssh service-user@memory-server
+ssh <user>@<memory-server>
 sudo apt update && sudo apt install -y python3.12-venv rsync
-sudo mkdir -p /opt/ark-memory /var/backups/ark-memory && sudo chown -R service-user:service-user /opt/ark-memory /var/backups/ark-memory
-# allow CI to deploy without password (see SETUP_memory-server.md)
-sudo visudo  # add: service-user ALL=(ALL) NOPASSWD: /usr/bin/apt-get,/bin/systemctl,/usr/bin/systemctl,/usr/bin/rsync,/bin/cp,/usr/bin/apt,/bin/mkdir,/bin/mount
+export ARK_DATA_DIR=<server data dir>
+sudo mkdir -p "$ARK_DATA_DIR" <backup dir> && sudo chown -R <user>:<user> "$ARK_DATA_DIR" <backup dir>
+# allow CI to deploy without password (see SETUP.md)
+sudo visudo  # add: <user> ALL=(ALL) NOPASSWD: /usr/bin/apt-get,/bin/systemctl,/usr/bin/systemctl,/usr/bin/rsync,/bin/cp,/usr/bin/apt,/bin/mkdir,/bin/mount
 
-# deploy is automatic via GitHub Actions self-hosted runner `node-runner` on push to main
+# deploy is automatic via GitHub Actions self-hosted runner on push to main
 # or manual:
-git clone https://github.com/mekhastings/Arkivum.git /opt/ark-memory
-python3 -m venv /opt/ark-memory/.venv && /opt/ark-memory/.venv/bin/pip install -e /opt/ark-memory  # deps from pyproject.toml
+git clone https://github.com/mekhastings/Arkivum.git "$ARK_DATA_DIR"
+python3 -m venv "$ARK_DATA_DIR/.venv" && "$ARK_DATA_DIR/.venv/bin/pip" install -e "$ARK_DATA_DIR"  # deps from pyproject.toml
 sudo systemctl enable --now ark-memory.service
 curl http://127.0.0.1:8765/healthz
 ```
 
-**On any agent machine (MacBook Air, WSL, Windows, 30s) — one line, any OS, hook+MCP+skill:**
+**On any agent machine (any OS, 30s) — one line, hook+MCP+skill:**
 
 ```bash
-# cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed, wires hook+MCP+skill same as dev-workstation)
+# cross-platform (PowerShell/cmd/bash/zsh — only python 3.11+ needed, wires hook+MCP+skill)
 python -c "import urllib.request; exec(urllib.request.urlopen('http://127.0.0.1:8765/install.py').read().decode())"
-# fallback if memory-server not yet deployed:
+# fallback if the memory server is not yet deployed:
 python -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/mekhastings/Arkivum/main/scripts/install.py').read().decode())"
 
 # OS-specific shorthands (same installer):
@@ -183,16 +198,16 @@ curl http://127.0.0.1:8765/skill.md  # SKILL.md
 curl http://127.0.0.1:8765/hook.py -o hook.py  # single file copy
 ```
 
-**For `opencode` (any machine on `192.168.x`):**
+**For `opencode` (any machine that can reach the memory server):**
 
-Already on `dev-workstation` `$env:USERPROFILE\.config\opencode\opencode.jsonc` (V2 nests servers under `mcp.servers`):
+Add to `~/.config/opencode/opencode.jsonc` (V2 nests servers under `mcp.servers`):
 ```json
 "mcp": {
   "servers": {
     "ark-memory-local": {
       "type": "local",
       "command": ["python","-m","ark_memory.mcp"],
-      "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"D:\\dev-workstation\\Arkivum"}
+      "environment": {"ARK_MEMORY_URL":"http://127.0.0.1:8765","PYTHONPATH":"<REPO_PATH>"}
     },
     "ark-memory-remote": {
       "type": "remote",
@@ -309,7 +324,7 @@ from the criteria table: the server ignores client-set `core`/`procedural`/
 `learned` and gates the stored tier via `kind` (`kind=core`/`procedural`
 stores that tier; `learned` is promotion-only and stores as `episodic`).
 
-- **world** `core` `procedural`: identity, preferences, setups (`memory-server`), workflows
+- **world** `core` `procedural`: identity, preferences, setups (memory server), workflows
 - **coding** `learned`: fixes `203/EXEC`, decisions `v1 FTS5 only`
 - **fiction** `episodic`: character/world/plot/style/draft
 - **visual-media** `learned`: prompt/preset/workflow (`Comfy`, `Resolve`)
@@ -323,6 +338,6 @@ See `.agents/skills/ark-memory/SKILL.md:111-130` for the criteria table.
 
 ### License
 
-MIT `LICENSE:1` - build for `memory-server` `memory-server` `Ubuntu 24.04.4` `4 CPUs 7.6GiB` `HDD` `wlan0`.
+MIT `LICENSE:1` - built for a small Linux memory server on spinning HDD.
 
 > One file to replicate, one WAL to share, one hook to remember.
