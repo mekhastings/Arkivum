@@ -6,7 +6,7 @@
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy" alt="deploy"/></a>
   <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
-  <img src="https://img.shields.io/badge/tests-191%20passed%20%2B%201%20xfail-success" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-230%20passed%20%2B%201%20xfail-success" alt="tests"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
   <img src="https://img.shields.io/badge/mypy-strict-blue" alt="mypy"/>
   <img src="https://img.shields.io/badge/ruff-checked-8A2BE2" alt="ruff"/>
@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <b>▶ <a href="docs/arkivum-tour.html">Animated architecture tour</a></b> — 12 self-contained slides (works offline, no CDN) · <a href="docs/arkivum-tour-embed.md">embed guide</a>
+  <b>▶ <a href="docs/arkivum-tour.html">Animated architecture tour</a></b> — <i>"One memory's day"</i>: 12 scenario-driven slides, beat-by-beat animation, playback controls (prev / pause / next · space), reading-aware pacing, high-contrast locked viewport — self-contained, works offline (no CDN) · <a href="docs/arkivum-tour-embed.md">embed guide</a>
 </p>
 
 ---
@@ -62,9 +62,9 @@ graph LR
 
 `namespace` = `world|coding|fiction|visual-media|3d|planning|music|art|project:slug`
 
-**Recall is targeted:** `sanitize_fts_query` `ark_memory/app.py:19` does `"token1" AND "token2"` (not `OR`), plus `AND m.namespace = ?` + `AND m.tier = ?` + TTL expiry. Multi-token `SQLite WAL` returns **1** doc with both, not 3 with one. `rank` is FTS5 BM25.
+**Recall is targeted:** `sanitize_fts_query` `ark_memory/app.py:31` does `"token1" AND "token2"` (not `OR`), plus `AND m.namespace = ?` + `AND m.tier = ?` + TTL expiry. Multi-token `SQLite WAL` returns **1** doc with both, not 3 with one. `rank` is FTS5 BM25.
 
-**Graph is windowed:** `GET /api/graph/ego?center=coding:fastapi&hops=2&limit=80` runs `WITH RECURSIVE bfs (...)` `ark_memory/app.py:209` and returns only 80-150 nodes/edges. Click a node -> new center -> next window. Never serializes 1000+.
+**Graph is windowed:** `GET /api/graph/ego?center=coding:fastapi&hops=2&limit=80` runs `WITH RECURSIVE bfs (...)` `ark_memory/app.py:1799` and returns only 80-150 nodes/edges. Click a node -> new center -> next window. Never serializes 1000+.
 
 **HDD tuning for spinning disk:**
 `journal_mode=WAL; synchronous=NORMAL; temp_store=MEMORY; cache_size=-8192; journal_size_limit=32MB` `ark_memory/db.py:9` + `systemd MemoryMax=600M CPUQuota=35% IOWeight=10 Nice=10` `deploy/ark-memory.service:17` + `cron-nightly.sh` `ionice -c3` when `Runner.Listener` idle.
@@ -101,8 +101,11 @@ python -m ark_memory.hook --prompt "how to deploy FastAPI on the memory server"
 
 - **Hit counters (v6):** `/api/recall` and `/api/boot` bump `recall_hits` / `last_recalled_at` on returned rows -- internal counters, not in response shapes (visible via `/export`; `docs/record_schema.md:46-47,59-62`).
 - **Task-completion digests:** `python -m ark_memory.hook --digest "2-4 sentence distillation"` -> kind `digest`, tier `working`, TTL 7d (`ARK_DIGEST_TTL` overrides), spools offline (`ark_memory/hook.py:421`).
-- **Nightly digest promotion:** `scripts/nightly_promotion.py` promotes digests with `recall_hits>=1` (in TTL window) `working`->`episodic`; cron `25 3 * * *`, operator-installed (`SETUP.md:111`).
+- **Nightly digest promotion:** `scripts/nightly_promotion.py` promotes digests with `recall_hits>=1` (in TTL window) `working`->`episodic`; cron `25 3 * * *`, operator-installed (`SETUP.md:163`).
 - **opencode plugin spike (optional, NOT wired by default):** `plugins/ark-recall-hook/` injects advisory recalls at `execute.before` (advisory-late, never blocks); own Node suite `node --test plugins/ark-recall-hook/tests.mjs` (20 tests, Node 22+).
+- **Batch retain:** `POST /api/retain_batch` -- 1-100 items through the same pipeline, ONE commit (hook spool flush).
+- **Usage stats:** `/api/stats` tier/namespace/agent counts + `/api/stats/timeline` per-day retains (last 30 days).
+- **Curation:** `POST /api/merge` (explicit supersede, sole `superseded_by` writer) + `POST /api/feedback` (thumbs importance nudge).
 
 **MCP (any agent):**
 
@@ -265,20 +268,25 @@ No per-agent code. `AGENTS.md:1` documents it. Skill at `.agents/skills/ark-memo
 |--------|------|-------------|
 | `POST` | `/api/retain` | `{tier,namespace,content,kind,agent,ttl_seconds,metadata,importance,harness}` -> `{id,duplicate,tier,redacted}`. Tier policy (D5): explicit `working`/`episodic` honored; `core`/`procedural` via `kind` only; `learned` promotion-only. Secrets are scrirmed to `[REDACTED:<TYPE>]` before storage; `metadata.never_persist=true` -> 422, nothing stored. `harness` is an optional client-declared provenance label, recorded verbatim. |
 | `POST` | `/api/retain_batch` | `{"items":[RetainRequest,...]}` (1-100 items) -> `{"results":[{index,status,id?,duplicate?,tier?,redacted?,detail?|error?},...]}`. Same pipeline as `/api/retain` per item (scrim, tier policy, dedup incl. within-batch, entities, embedding queue); ONE commit for the whole batch; `never_persist`/failed items are reported per-item (`rejected`/`error`) and never fail the rest. Serves hook spool flush as one request (Phase 3, gate PASS -> Branch A). |
-| `DELETE` | `/api/memories/{id}` | Soft delete (tombstone): hidden from recall/boot/graph-ego/export, restorable within 90 days; nightly GC hard-deletes expired tombstones. |
+| `DELETE` | `/api/memories/{memory_id}` | Soft delete (tombstone): hidden from recall/boot/graph-ego/export, restorable within 90 days; nightly GC hard-deletes expired tombstones. |
 | `POST` | `/api/restore/{id}` | Clear the tombstone inside the 90-day window; unknown/live/expired -> 404. |
+| `POST` | `/api/feedback` | `{memory_id,score}` thumbs up/down: `importance += 0.05*score` clamped to [0,1] (atomic UPDATE); dedup per (IP, id, hour), in-memory. |
+| `POST` | `/api/merge` | `{old_id,new_id}` explicit merge: supersede old with new -- sole path that sets `superseded_by`; refuses cross-namespace and re-merge; drops old vec entry. |
 | `GET` | `/api/recall?q=&namespace=&tier=&limit=20` | BM25 `AND` + `rank` |
 | `GET` | `/api/search` | alias of `recall` |
+| `GET` | `/api/boot?namespace=&tier=&limit=10` | session-start bundle (what `hook --boot` pulls): top memories by importance x recency decay, pure SQL (no FTS/ANN), tombstoned/superseded excluded; bumps hit counters. |
 | `GET` | `/api/graph/ego?center=&hops=1..3&limit=80&namespace=&min_weight=` | BFS window |
 | `GET` | `/api/stats` | tier+namespace counts + agent usage |
+| `GET` | `/api/stats/timeline` | per-day retain counts, last 30 days |
+| `POST` | `/api/admin/reindex` | on-demand ANN maintenance: drain pending embeds, backfill missing vectors, resync sqlite-vec on drift, near-dup merge-suggestion scan |
 | `POST` | `/api/reflect?namespace=&goal=` | queue `pending` (02:00 `ionice -c3` worker) |
-| `GET` | `/api/reflect` `/api/reflect/{id}` | list/status |
+| `GET` | `/api/reflect` `/api/reflect/{rid}` | list/status |
 | `GET` | `/export?namespace=&format=json\|md` | snapshot (requires API key) |
 | `POST` | `/mcp` | MCP Streamable HTTP (tools) |
 | `GET` | `/hook.py` `/skill.md` `/install.py` `/install.sh` `/install.ps1` | replicable files (`install.py` is cross-platform hook+MCP+skill) |
 | `GET` | `/healthz` `/ui` | health + `force-graph` UI |
 
-MCP tools mirror REST: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` `ark_memory/mcp.py:13`.
+MCP tools mirror REST: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` (`ark_memory/mcp.py`).
 
 ### /api/stats Endpoint
 
@@ -328,7 +336,7 @@ curl http://localhost/api/stats -H "Authorization: Bearer mysecret"
 ```bash
 pip install -e ".[dev]"
 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing
-# 191 passed, 1 xfailed (~13s) -- plugin spike has its own Node suite:
+# 230 passed, 1 xfailed (~24s) -- plugin spike has its own Node suite:
 # node --test plugins/ark-recall-hook/tests.mjs  (20 tests, Node 22+)
 pytest -m integration  # real WAL file on tmpfs
 
@@ -336,7 +344,7 @@ ruff check ark_memory
 mypy --strict ark_memory
 ```
 
-`pyproject.toml:16` `ruff` `mypy --strict` + `pytest --cov --cov-fail-under=80` in CI `ci.yml:16`. Badges above are live from `actions/workflows/ci.yml`.
+`pyproject.toml:37` (pytest config), `:45` (ruff), `:49` (mypy `--strict`); CI runs `pytest -q --cov=ark_memory --cov-report=term-missing` (`ci.yml:21`). Badges above are live from `actions/workflows/ci.yml`.
 
 ---
 

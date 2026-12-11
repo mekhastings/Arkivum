@@ -2,7 +2,9 @@
 
 **Date:** 2026-11-27  
 **Scope:** All components — hook, recall, retain, graph, reflection, UI  
-**Purpose:** Candid assessment of what doesn't work well today, why it matters, and how it degrades usefulness across a chat or agentic loop. No solutions proposed — pure diagnosis.
+**Purpose:** Candid assessment of what doesn't work well today, why it matters, and how it degrades usefulness across a chat or agentic loop. No solutions proposed - pure diagnosis.
+
+> **Status update (2026-12-11):** Shortcoming **#1 (no semantic search)** has since been addressed by the **opt-in local hybrid embedding** work (`ARK_EMBED_MODE=remote|auto|local`; measured recall@5 **0.983** hybrid vs **0.183** BM25-only — see README, "Optional: local hybrid embedding"). The default stays BM25-only until the open promotion blockers close, so the diagnosis below remains accurate for default deployments. All other sections were **not** re-assessed — treat this report as a point-in-time snapshot of 2026-11-27.
 
 ---
 
