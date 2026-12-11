@@ -98,3 +98,8 @@ The server can embed with a **local in-process model** for the ANN leg of recall
 - REST: `http://127.0.0.1:8765/api/recall?q=&namespace=&limit=20`, `/api/retain`, `/api/graph/ego`, `/healthz`, `/mcp`
 - MCP: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` (see `ark_memory/mcp.py`)
 
+
+## Automatic recall plugin
+
+- `plugins/ark-recall-hook/` provides automatic `Relevant memories:` injection into opencode sessions (advisory, append-only) - see `plugins/ark-recall-hook/README.md` for activation.
+- Tier gating: `retain` accepts `working`/`episodic`; `core`/`procedural` are server-gated via `kind`; `learned` is promotion-only (see `tier_transition_logic.md` at the repo root). Retain responses carry `requested_tier`/`tier_adjusted`.
