@@ -117,8 +117,8 @@ Pushes to `main` deploy automatically via the self-hosted runner; `development` 
 **Wire up any agent machine** (any OS, ~30 seconds, only needs Python 3.11+):
 
 ```bash
-python -c "import urllib.request; exec(urllib.request.urlopen('http://192.168.68.75:8765/install.py').read().decode())"
-export ARK_MEMORY_URL=http://192.168.68.75:8765
+python -c "import urllib.request; exec(urllib.request.urlopen('http://<server-ip>:8765/install.py').read().decode())"
+export ARK_MEMORY_URL=http://<server-ip>:8765
 ```
 
 Or `pip install git+https://github.com/mekhastings/Arkivum.git` for hook + MCP only. For `opencode`, add the local/remote servers from the skill (`mcp.servers` in `opencode.jsonc`); for `codex`/`claude`, call the hook in a pre-prompt step:
