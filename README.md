@@ -64,17 +64,10 @@ To seed a demo database instead: `python -m ark_memory.seed_data`.
 ## How it works
 
 ```mermaid
-flowchart LR
-    subgraph Agents["Your agents, anywhere"]
-        A[opencode / codex / claude]
-    end
-    subgraph Server["Memory server :8765"]
-        API[FastAPI service<br/>single writer]
-        DB[(memory.db<br/>SQLite WAL)]
-    end
-    A <-->|remember · recall<br/>REST or MCP| API
-    API <--> DB
-    H[hook.py<br/>stdlib only] -.->|injects context<br/>before each prompt| A
+graph LR
+    A[opencode / codex / claude] <-->|remember / recall| B[FastAPI service<br/>single writer :8765]
+    B <--> C[(memory.db<br/>SQLite WAL)]
+    D[hook.py<br/>stdlib only] -.->|injects context| A
 ```
 
 **Memories have structure.** Everything is stored in a tier and a namespace. Working memories expire automatically; episodic and learned hold events, fixes, and decisions; core and procedural hold identity, preferences, and durable how-to. Namespaces (`world`, `coding`, `fiction`, `visual-media`, `3d`, `planning`, …) keep domains apart, and `project:<slug>` scopes memory to one project.
