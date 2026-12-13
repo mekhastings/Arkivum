@@ -24,3 +24,6 @@ coverage.xml
 *.bak.*
 backups/
 node_modules/
+
+# auto-provisioned namespace anchor (each clone derives its own; see ark_memory/util.py)
+.ark-project

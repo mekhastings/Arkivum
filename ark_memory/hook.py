@@ -536,26 +536,153 @@ def _slugify(s: str) -> str:
     return s[:64]
 
 
-def _resolve_namespace(explicit: Optional[str] = None) -> str:
-    """Phase 3: resolve project namespace identically to server-side util.resolve_namespace.
+def _repo_tail(url: str) -> str:
+    """Last path/colon segment of a git remote url, minus a trailing .git.
+    Handles https://host/owner/repo.git, git@host:owner/repo.git, /path/to/repo."""
+    return url.rstrip("/").split("/")[-1].removesuffix(".git").split(":")[-1]
 
-    Priority: explicit argument > .ark-project file (upward walk from CWD,
-    JSON {"namespace": "<ns>", "version": 1}) > ARK_PROJECT env > "world".
-    Inlined stdlib-only so the hook stays a single replicable file.
+
+def _git_origin_url(git_dir: str) -> str | None:
+    """remote.origin.url read directly from .git/config (no git binary needed;
+    same url-parse pattern as _detect_project). Handles .git being a gitdir
+    pointer file (worktrees/submodules). Never raises."""
+    import re as _re
+    try:
+        if os.path.isdir(git_dir):
+            cfg = os.path.join(git_dir, "config")
+        elif os.path.isfile(git_dir):
+            target = None
+            with open(git_dir, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if line.strip().startswith("gitdir:"):
+                        target = line.split(":", 1)[1].strip()
+                        break
+            if not target:
+                return None
+            if not os.path.isabs(target):
+                target = os.path.normpath(os.path.join(os.path.dirname(git_dir), target))
+            cfg = target
+        else:
+            return None
+        with open(cfg, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except Exception:
+        return None
+    m = _re.search(r'\[\s*remote\s+"origin"\s*\]\s*\n(.*?)(?=\n\s*\[|\Z)', text, _re.S)
+    if not m:
+        return None
+    m2 = _re.search(r"(?m)^\s*url\s*=\s*(.+?)\s*$", m.group(1))
+    return m2.group(1) if m2 else None
+
+
+def _manifest_name(d: str) -> str | None:
+    """First manifest name found in dir d: package.json ("@scope/pkg" -> "pkg"),
+    pyproject.toml [project] name, Cargo.toml name, go.mod module last segment.
+    Missing files / unparsable manifests are skipped. Never raises.
+    Mirrors util._manifest_name (the hook never imports util)."""
+    import re as _re
+    try:
+        pj = os.path.join(d, "package.json")
+        if os.path.isfile(pj):
+            with open(pj, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            name = data.get("name") if isinstance(data, dict) else None
+            if isinstance(name, str) and name.strip():
+                name = name.strip()
+                if name.startswith("@") and "/" in name:
+                    name = name.split("/", 1)[1]
+                return name
+    except Exception:
+        pass
+    try:
+        pp = os.path.join(d, "pyproject.toml")
+        if os.path.isfile(pp):
+            with open(pp, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            m = _re.search(r"\[\s*project\s*\][^\[]*?\bname\s*=\s*[\"']([^\"']+)[\"']", text, _re.S)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+    except Exception:
+        pass
+    try:
+        cg = os.path.join(d, "Cargo.toml")
+        if os.path.isfile(cg):
+            with open(cg, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            m = _re.search(r"\[\s*package\s*\][^\[]*?\bname\s*=\s*[\"']([^\"']+)[\"']", text, _re.S)
+            if not m:
+                m = _re.search(r"(?m)^\s*name\s*=\s*[\"']([^\"']+)[\"']", text)
+            if m and m.group(1).strip():
+                return m.group(1).strip()
+    except Exception:
+        pass
+    try:
+        gm = os.path.join(d, "go.mod")
+        if os.path.isfile(gm):
+            with open(gm, "r", encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            m = _re.search(r"(?m)^\s*module\s+(\S+)", text)
+            if m and m.group(1).strip():
+                return m.group(1).strip().rstrip("/").split("/")[-1]
+    except Exception:
+        pass
+    return None
+
+
+def _derive_namespace(d: str) -> str | None:
+    """Ladder steps 4-6 at the dir where the upward walk stopped: git origin
+    remote -> manifest name -> basename, slugified as "project:<slug>".
+    Returns None when nothing derivable (empty slug). Never raises."""
+    git = os.path.join(d, ".git")
+    if os.path.exists(git):
+        url = _git_origin_url(git)
+        if url:
+            slug = _slugify(_repo_tail(url))
+            if slug:
+                return f"project:{slug}"
+    name = _manifest_name(d)
+    if name:
+        slug = _slugify(name)
+        if slug:
+            return f"project:{slug}"
+    slug = _slugify(os.path.basename(os.path.normpath(d)))
+    return f"project:{slug}" if slug else None
+
+
+def _resolve_namespace(explicit: Optional[str] = None) -> str:
+    """Unified namespace derivation ladder, mirrored from util.resolve_namespace
+    (inlined stdlib-only so the hook stays a single replicable file):
+
+    1. explicit argument as-is.
+    2. .ark-project ({"namespace": "<ns>", "version": 1}) found by a bounded
+       upward walk from CWD (64 levels); the walk stops at the first dir
+       containing .ark-project OR .git (.ark-project wins within a dir; a
+       malformed .ark-project stops the walk).
+    3. ARK_PROJECT env as-is.
+    4. git origin remote of the walk-stop dir -> "project:<slug>".
+    5. manifest name (package.json / pyproject.toml / Cargo.toml / go.mod)
+       at the walk-stop dir -> "project:<slug>".
+    6. basename of the walk-stop dir -> "project:<slug>".
+    7. else "world".
     """
     if explicit and explicit.strip():
         return explicit.strip()
+    base = os.getcwd()
+    stop = base
     try:
-        base = os.getcwd()
-        for _ in range(64):  # bounded upward walk
+        for _ in range(64):  # bounded upward walk; stops at .ark-project OR .git
             cand = os.path.join(base, ".ark-project")
             if os.path.isfile(cand):
+                stop = base
                 with open(cand, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 ns = (data or {}).get("namespace") if isinstance(data, dict) else None
                 if isinstance(ns, str) and ns.strip():
                     return ns.strip()
                 break  # malformed file: stop walking, fall through to env
+            if os.path.exists(os.path.join(base, ".git")):
+                stop = base
+                break
             parent = os.path.dirname(base)
             if parent == base:
                 break
@@ -565,7 +692,11 @@ def _resolve_namespace(explicit: Optional[str] = None) -> str:
     env = os.getenv("ARK_PROJECT")
     if env and env.strip():
         return env.strip()
-    return "world"
+    try:
+        derived = _derive_namespace(stop)
+    except Exception:
+        derived = None
+    return derived or "world"
 
 
 def _detect_project() -> str | None:
