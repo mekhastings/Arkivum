@@ -1047,7 +1047,7 @@ def require_api_key(authorization: Optional[str] = Header(default=None), x_api_k
         raise HTTPException(status_code=401, detail="invalid api key")
 
 
-app = FastAPI(title="Ark Memory Widget", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Ark Memory Widget", version="0.1.115", lifespan=lifespan)
 
 # mount UI static if built
 _DIST = Path(__file__).parent.parent / "ui" / "dist"
@@ -1126,7 +1126,7 @@ except Exception:
 
 @app.get("/healthz")
 async def healthz():
-    return {"status": "ok", "version": "0.1.0"}
+    return {"status": "ok", "version": "0.1.115"}
 
 
 @app.get("/hook.py")

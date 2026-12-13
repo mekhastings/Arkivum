@@ -1,6 +1,6 @@
 {
   "name": "ark-memory-ui",
-  "version": "0.1.0",
+  "version": "0.1.115",
   "type": "module",
   "description": "Embeddable Web Component + standalone UI for Ark Memory widget",
   "main": "dist/ark-memory-browser.js",

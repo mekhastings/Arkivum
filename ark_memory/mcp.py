@@ -136,7 +136,7 @@ async def _db_execute(sql, params=()):
 def create_mcp_server() -> "MCPServer":
     if MCPServer is None:
         raise RuntimeError("mcp package not installed: pip install mcp")
-    server = MCPServer(name="ark-memory", title="Ark Memory", description="Shared 3-layer agent memory (WAL+FTS5+BFS)", version="0.1.0")
+    server = MCPServer(name="ark-memory", title="Ark Memory", description="Shared 3-layer agent memory (WAL+FTS5+BFS)", version="0.1.115")
 
     @server.tool(description="Save memory - tier working/episodic honored; core/procedural server-gated via kind; learned promotion-only (see tier_transition_logic.md). Response carries requested_tier/tier_adjusted. namespace world|coding|music|art|visual-media|planning|project:slug")
     async def remember(
@@ -465,7 +465,7 @@ def create_mcp_server() -> "MCPServer":
                   if "deleted_at" in [r[1] for r in await cur_c.fetchall()] else "")
             cur = await db.execute(f"SELECT COUNT(*) as c FROM memories{_w}")
             c = (await cur.fetchone())["c"]
-            return json.dumps({"status": "ok", "version": "0.1.0", "memories": c, "mode": "direct"})
+            return json.dumps({"status": "ok", "version": "0.1.115", "memories": c, "mode": "direct"})
         finally:
             await db.close()
 

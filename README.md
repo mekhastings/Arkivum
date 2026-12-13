@@ -6,7 +6,9 @@
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy" alt="deploy"/></a>
   <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
-  <img src="https://img.shields.io/badge/tests-230%20passed%20%2B%201%20xfail-success" alt="tests"/>
+  <img src="https://img.shields.io/badge/tests-261%20passed%20%2B%201%20xfail-success" alt="tests"/>
+  <img src="https://img.shields.io/badge/version-0.1.115-blue" alt="version"/>
+  <img src="https://img.shields.io/badge/status-active%20development-brightgreen" alt="status"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
   <img src="https://img.shields.io/badge/mypy-strict-blue" alt="mypy"/>
   <img src="https://img.shields.io/badge/ruff-checked-8A2BE2" alt="ruff"/>
@@ -336,7 +338,7 @@ curl http://localhost/api/stats -H "Authorization: Bearer mysecret"
 ```bash
 pip install -e ".[dev]"
 pytest -q --override-ini="pythonpath=." --cov=ark_memory --cov-report=term-missing
-# 230 passed, 1 xfailed (~24s) -- plugin spike has its own Node suite:
+# 261 passed, 1 xfailed (~17s) -- plugin spike has its own Node suite:
 # node --test plugins/ark-recall-hook/tests.mjs  (20 tests, Node 22+)
 pytest -m integration  # real WAL file on tmpfs
 
@@ -367,6 +369,27 @@ See `.agents/skills/ark-memory/SKILL.md:111-130` for the criteria table.
 
 ---
 
+### Stack at a glance (v0.1.115 — active development, not beta)
+
+`Python 3.11+ · FastAPI 0.141 · uvicorn 0.52 · aiosqlite 0.22 · SQLite WAL + FTS5 (porter) + sqlite-vec 0.1.9 · pydantic 2.13 · MCP 2.1 (stdio + Streamable HTTP) · hook (stdlib urllib only) · force-graph 1.52 + chart.js 4.4 UI (vite 7.3 / vitest 3.2, Node 22) · systemd · GitHub Actions (self-hosted runner) · pytest + ruff + mypy --strict`
+
+| Layer | Pinned (verified 2026-12-13) | Floor in `pyproject.toml` |
+|---|---|---|
+| `fastapi` | `0.141.1` | `>=0.110` |
+| `uvicorn[standard]` | `0.52.4` | `>=0.29` |
+| `aiosqlite` | `0.22.1` | `>=0.20` |
+| `pydantic` | `2.13.5` | `>=2.6` |
+| `python-multipart` | `0.0.32` | `>=0.0.9` |
+| `httpx` | `0.28.1` | `>=0.27` |
+| `anyio` | `4.14.2` | `>=4.3` |
+| `mcp` | `2.1.1` | `>=2.1` |
+| `sqlite-vec` | `0.1.9` | `>=0.1.9` |
+| `fastembed` (opt-in local ANN) | `0.9.1` (pinned `==`) + `onnxruntime 1.27.0` CPU | `onnxruntime>=1.17,<1.33` |
+| UI `vite` / `vitest` / `happy-dom` | `7.3.8` / `3.2.7` / `21.0.4` | `^7.0.0` / `^3.0.0` / `^21.0.4` |
+| UI `force-graph` / `chart.js` | `1.52.0` / `4.4.0` | `^1.44.0` / `^4.4.0` |
+| `node` (CI) | `22` | engines `>=20.19 <21 or >=22.12` |
+
+---
 ### License
 
 MIT `LICENSE:1` - built for a small Linux memory server on spinning HDD.
