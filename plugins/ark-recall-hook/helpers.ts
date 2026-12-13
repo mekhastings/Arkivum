@@ -135,3 +135,60 @@ export function claimSessionStart(
   }
   return true;
 }
+
+/** Verbatim copy of `ark_memory/hook.py:523` `_STOPWORDS` — keep in sync. */
+const STOPWORDS: ReadonlySet<string> = new Set([
+  "what",
+  "is",
+  "are",
+  "who",
+  "how",
+  "to",
+  "on",
+  "my",
+  "a",
+  "an",
+  "the",
+  "in",
+  "for",
+  "of",
+  "and",
+  "or",
+  "do",
+  "does",
+  "did",
+  "be",
+  "am",
+  "you",
+  "your",
+  "me",
+  "us",
+  "we",
+]);
+
+/**
+ * Extract keywords for targeted recall — parity with `ark_memory/hook.py:525-529`
+ * (`_keywords`). Rationale: the Arkivum recall API uses strict BM25 AND
+ * semantics (every token must match), so natural prompts full of filler
+ * ("can you help me fix the deploy bug") AND-match almost nothing and the
+ * recall silently returns nothing. Stripping stopwords keeps the query
+ * targeted at the user's actual nouns/verbs.
+ *
+ * Semantics mirror the Python exactly: lowercase, split on whitespace, drop
+ * stopwords, join with single spaces; if every token is a stopword (or the
+ * input has no tokens), the ORIGINAL text is returned unchanged.
+ *
+ * Known limitation (parity first — deliberately NOT handled, same as Python):
+ * punctuation is not stripped, so "bug?" stays "bug?" and "FastAPI." keeps
+ * its period. Both implementations share this behavior by design.
+ */
+export function extractKeywords(text: string): string {
+  // Python's str.split() splits on any whitespace run and drops empty tokens;
+  // split(/\s+/) + the empty-token filter mirrors that exactly for any input.
+  const toks = text
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t !== "" && !STOPWORDS.has(t));
+  // hook.py:528-529 fallback: keep the original when nothing survives.
+  return toks.length > 0 ? toks.join(" ") : text;
+}

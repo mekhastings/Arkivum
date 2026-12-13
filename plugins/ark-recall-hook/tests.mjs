@@ -19,10 +19,24 @@ import test, { beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { matches } from "./patterns.ts";
 import { formatMemories, SESSION_START_HEADER } from "./format.ts";
-import { recall, __resetThrottleState } from "./recall.ts";
+import { recall, bootMemories, __resetThrottleState } from "./recall.ts";
+import {
+  slugify,
+  parseRepoName,
+  readOriginUrl,
+  deriveNamespace,
+  findProjectDir,
+  readArkProjectNamespace,
+  resolveAndProvision,
+  mergeMemories,
+  MAX_MERGE,
+} from "./namespace.ts";
 import {
   hashCommand,
   toolIdOf,
@@ -32,6 +46,7 @@ import {
   pickChannel,
   promptTextOf,
   claimSessionStart,
+  extractKeywords,
   SHELL_TOOL_IDS,
   DEDUPE_CAP,
   SESSION_CAP,
@@ -450,4 +465,437 @@ test("recall: sends NO namespace param unless one is passed (dangerous-command p
   }); // no namespace argument — the WP-T call shape
   assert.ok(seenUrl.startsWith("/api/recall?q="), `url was ${seenUrl}`);
   assert.ok(!seenUrl.includes("namespace="), `url was ${seenUrl}`);
+});
+
+// --- namespace resolution + .ark-project provisioning -----------------------
+// namespace.ts is a pure-ish module (node:fs allowed, no plugin API) and is
+// exercised directly here; index.ts only wires resolveAndProvision/
+// mergeMemories into the session-start path.
+
+test("namespace: slugify mirrors the Python rules", () => {
+  assert.equal(slugify("My_Repo"), "my-repo");
+  assert.equal(slugify(""), "");
+  assert.equal(slugify("   "), "");
+  assert.equal(slugify("Spaced   Out!!"), "spaced-out");
+  assert.equal(slugify("ABC---def"), "abc-def");
+  assert.equal(slugify("--x--"), "x"); // leading/trailing dashes stripped
+  assert.equal(slugify("A".repeat(70)).length, 64); // 64-char cap
+});
+
+test("namespace: parseRepoName handles https, scp, local paths; garbage -> ''", () => {
+  assert.equal(parseRepoName("https://github.com/owner/repo.git"), "repo");
+  assert.equal(parseRepoName("https://github.com/owner/repo"), "repo");
+  assert.equal(parseRepoName("git@github.com:owner/repo.git"), "repo");
+  assert.equal(parseRepoName("git@github.com:repo.git"), "repo");
+  assert.equal(parseRepoName("ssh://git@github.com/owner/repo.git"), "repo");
+  assert.equal(parseRepoName("/home/u/MyRepo"), "myrepo");
+  assert.equal(parseRepoName("https://github.com/Scope/Pkg X.git"), "pkg-x");
+  assert.equal(parseRepoName(""), "");
+  assert.equal(parseRepoName("###"), "");
+});
+
+test("namespace: readOriginUrl reads directory and worktree gitdir forms", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // normal clone: .git is a directory with a config file
+  const dir = path.join(root, "repo");
+  fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(dir, ".git"));
+  fs.writeFileSync(
+    path.join(dir, ".git", "config"),
+    '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = git@github.com:owner/My-Repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+  );
+  assert.equal(
+    readOriginUrl(path.join(dir, ".git")),
+    "git@github.com:owner/My-Repo.git",
+  );
+  // worktree: .git is a FILE pointing at the real gitdir
+  const real = path.join(root, "real-gitdir");
+  fs.mkdirSync(real);
+  fs.writeFileSync(
+    path.join(real, "config"),
+    '[remote "origin"]\n  url = https://example.com/x/y.git\n',
+  );
+  const wt = path.join(root, "wt");
+  fs.mkdirSync(wt);
+  fs.writeFileSync(path.join(wt, ".git"), `gitdir: ${real}\n`);
+  assert.equal(readOriginUrl(path.join(wt, ".git")), "https://example.com/x/y.git");
+  // missing path / garbage: "" — never throws
+  assert.equal(readOriginUrl(path.join(root, "nope")), "");
+  assert.equal(readOriginUrl(""), "");
+});
+
+test("namespace: deriveNamespace reads manifests, falls back to basename", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // package.json name with @scope/ prefix stripped
+  const pkg = path.join(root, "pkgdir");
+  fs.mkdirSync(pkg);
+  fs.writeFileSync(
+    path.join(pkg, "package.json"),
+    JSON.stringify({ name: "@scope/Pkg Name" }),
+  );
+  assert.equal(deriveNamespace(pkg), "project:pkg-name");
+  // no manifests, no .git -> slugified basename
+  const bare = path.join(root, "Bare Dir");
+  fs.mkdirSync(bare);
+  assert.equal(deriveNamespace(bare), "project:bare-dir");
+  // origin url wins over manifests
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  fs.mkdirSync(path.join(repo, ".git"));
+  fs.writeFileSync(
+    path.join(repo, ".git", "config"),
+    '[remote "origin"]\n\turl = https://github.com/mekhastings/Arkivum.git\n',
+  );
+  fs.writeFileSync(
+    path.join(repo, "package.json"),
+    JSON.stringify({ name: "ignored" }),
+  );
+  assert.equal(deriveNamespace(repo), "project:arkivum");
+});
+
+test("namespace: findProjectDir stops at .ark-project/.git; readArkProjectNamespace validates", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const deep = path.join(root, "a", "b", "c");
+  fs.mkdirSync(deep, { recursive: true });
+  fs.mkdirSync(path.join(root, "a", ".git")); // stop marker two levels up
+  assert.equal(findProjectDir(deep), path.resolve(path.join(root, "a")));
+  // .ark-project validation: missing / malformed / empty -> null
+  assert.equal(readArkProjectNamespace(root), null);
+  fs.writeFileSync(path.join(root, ".ark-project"), "{ not json");
+  assert.equal(readArkProjectNamespace(root), null);
+  fs.writeFileSync(
+    path.join(root, ".ark-project"),
+    JSON.stringify({ namespace: "   " }),
+  );
+  assert.equal(readArkProjectNamespace(root), null);
+  fs.writeFileSync(
+    path.join(root, ".ark-project"),
+    JSON.stringify({ namespace: "  project:x  " }),
+  );
+  assert.equal(readArkProjectNamespace(root), "project:x");
+});
+
+test("namespace: resolveAndProvision creates .ark-project from folder basename", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "My_Cool-Project");
+  fs.mkdirSync(dir);
+  // (i) first call: no .git/manifest/.ark-project -> derive from basename, provision
+  const first = resolveAndProvision(dir);
+  assert.deepEqual(first, {
+    namespace: "project:my-cool-project",
+    provisioned: true,
+  });
+  const file = path.join(dir, ".ark-project");
+  assert.ok(fs.existsSync(file), ".ark-project must be written");
+  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(parsed.namespace, "project:my-cool-project");
+  assert.equal(parsed.version, 1);
+  // second call: the anchor is honored, nothing re-provisioned
+  const second = resolveAndProvision(dir);
+  assert.deepEqual(second, {
+    namespace: "project:my-cool-project",
+    provisioned: false,
+  });
+});
+
+test("namespace: resolveAndProvision honors a pre-existing .ark-project", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "proj");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(
+    path.join(dir, ".ark-project"),
+    JSON.stringify({ namespace: "project:existing", version: 1 }),
+  );
+  const res = resolveAndProvision(dir);
+  assert.deepEqual(res, { namespace: "project:existing", provisioned: false });
+});
+
+test("namespace: resolveAndProvision derives from git origin url", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ark-ns-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dir = path.join(root, "somewhere");
+  fs.mkdirSync(dir);
+  fs.mkdirSync(path.join(dir, ".git"));
+  fs.writeFileSync(
+    path.join(dir, ".git", "config"),
+    '[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/mekhastings/Arkivum.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+  );
+  const res = resolveAndProvision(dir);
+  assert.deepEqual(res, { namespace: "project:arkivum", provisioned: true });
+  const parsed = JSON.parse(fs.readFileSync(path.join(dir, ".ark-project"), "utf8"));
+  assert.equal(parsed.namespace, "project:arkivum");
+});
+
+test("namespace: mergeMemories dedupes (id, then content), preserves order, caps", () => {
+  const a = { content: "one", tier: "episodic", namespace: "world" };
+  const b = { content: "two", tier: "core", namespace: "project:x" };
+  const c = { content: "three", tier: "semantic", namespace: "world" };
+  const d = { content: "four", tier: "episodic", namespace: "world" };
+  // no id -> dedupe by content, order preserved
+  assert.deepEqual(mergeMemories([[a, b], [b, c]]), [a, b, c]);
+  // cap at MAX_MERGE (3): the fourth is dropped
+  assert.equal(MAX_MERGE, 3);
+  assert.deepEqual(mergeMemories([[a, b], [c, d]]), [a, b, c]);
+  // id present -> dedupe by id (content irrelevant)
+  const x1 = { id: "m1", content: "same text" };
+  const x2 = { id: "m1", content: "different text" };
+  const x3 = { id: "m2", content: "same text" };
+  assert.deepEqual(mergeMemories([[x1], [x2, x3]]), [x1, x3]);
+  // empty / malformed inputs are inert
+  assert.deepEqual(mergeMemories([[], []]), []);
+  assert.deepEqual(mergeMemories([[null, { content: 42 }, a]]), [a]);
+});
+
+// --- extractKeywords (stopword stripping, parity with hook.py _keywords) ----
+// The recall API AND-matches every query token (strict BM25), so filler words
+// in a natural first prompt would AND-match almost nothing and the session-
+// start recall would silently return nothing. extractKeywords mirrors
+// ark_memory/hook.py:523-529 (_STOPWORDS + _keywords) exactly.
+
+test("helpers: extractKeywords strips stopwords and case-folds", () => {
+  // "you/me/the" are stopwords; "can" and "help" are NOT in the stopword set
+  // (hook.py:523 verbatim — "can" is absent), so both survive.
+  assert.equal(
+    extractKeywords("can you help me fix the deploy bug"),
+    "can help fix deploy bug",
+  );
+  // case folding + stopword stripping
+  assert.equal(extractKeywords("THE FastAPI Deploy"), "fastapi deploy");
+  // non-stopword tokens survive verbatim (punctuation NOT stripped — parity
+  // with the Python version, which also leaves punctuation attached)
+  assert.equal(extractKeywords("how do I deploy?"), "i deploy?");
+});
+
+test("helpers: extractKeywords falls back to the original text", () => {
+  // hook.py:528-529: every token a stopword => original returned unchanged.
+  assert.equal(extractKeywords("how are you"), "how are you");
+  // "" has no tokens => fallback returns the original "".
+  assert.equal(extractKeywords(""), "");
+  // whitespace-only: Python's str.split() parity — no tokens, original kept.
+  assert.equal(extractKeywords("   "), "   ");
+});
+
+test("session-start: promptHandler-shaped query sends the keyword-stripped q", async (t) => {
+  // Integration-ish: compose exactly like index.ts's promptHandler —
+  // promptTextOf -> extractKeywords -> recall — and verify the wire query.
+  let seenUrl = null;
+  const server = http.createServer((req, res) => {
+    seenUrl = req.url ?? null;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ results: [] }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(
+    () =>
+      new Promise((done) => {
+        server.close(() => done());
+      }),
+  );
+
+  const text = promptTextOf({
+    prompt: { text: "can you help me fix the deploy bug" },
+  });
+  const q = extractKeywords(text ?? "");
+  await recall(q, {
+    ARK_API_KEY: "k",
+    ARK_MEMORY_URL: `http://127.0.0.1:${server.address().port}`,
+  });
+  assert.ok(seenUrl !== null, "server must have been hit");
+  const sentQ = new URL(seenUrl, "http://127.0.0.1").searchParams.get("q");
+  assert.equal(sentQ, "can help fix deploy bug");
+});
+
+// --- /api/boot fallback (shortcomings §4: boot only when targeted merge empty) --
+// promptHandler stays host-only, so these compose exactly like index.ts's
+// promptHandler: recall(s) -> merge -> if EMPTY, boot(s) -> merge. The
+// capturing two-endpoint server below mirrors the "captured server" pattern
+// used by the recent session-start tests (seenUrl/request-capturing
+// http.createServer), extended with route splitting + URL history.
+
+function startBootServer({
+  recallRows = [],
+  bootRows = [],
+  recallStatus = 200,
+  bootStatus = 200,
+} = {}) {
+  const urls = [];
+  let seenKey = null;
+  const server = http.createServer((req, res) => {
+    urls.push(req.url ?? "");
+    const isBoot = (req.url ?? "").startsWith("/api/boot");
+    seenKey = req.headers["x-api-key"] ?? null;
+    res.writeHead(isBoot ? bootStatus : recallStatus, {
+      "content-type": "application/json",
+    });
+    res.end(JSON.stringify({ results: isBoot ? bootRows : recallRows }));
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.removeListener("error", reject);
+      resolve({
+        url: `http://127.0.0.1:${server.address().port}`,
+        urls,
+        getKey: () => seenKey,
+        stop: () =>
+          new Promise((done) => {
+            server.close(() => done());
+          }),
+      });
+    });
+  });
+}
+
+test("boot: bootMemories sends X-API-Key + namespace/limit, parses {results}", async (t) => {
+  const srv = await startBootServer({
+    bootRows: [
+      { content: "BOOT: always tag releases", tier: "core", namespace: "world" },
+      { content: 42 }, // non-string content: filtered out
+    ],
+  });
+  t.after(() => srv.stop());
+  const rows = await bootMemories("world", 3, {
+    ARK_API_KEY: "test-key",
+    ARK_MEMORY_URL: srv.url,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].content, "BOOT: always tag releases");
+  assert.equal(srv.getKey(), "test-key");
+  const seenUrl = srv.urls[0];
+  assert.ok(seenUrl.startsWith("/api/boot?"), `url was ${seenUrl}`);
+  assert.ok(seenUrl.includes("namespace=world"), `url was ${seenUrl}`);
+  assert.ok(seenUrl.includes("limit=3"), `url was ${seenUrl}`);
+});
+
+test("boot: bootMemories degrades on non-2xx ([] + throttled line)", async (t) => {
+  const srv = await startBootServer({ bootStatus: 503 });
+  t.after(() => srv.stop());
+  const original = console.log;
+  const lines = [];
+  console.log = (line) => {
+    lines.push(String(line));
+  };
+  let rows;
+  try {
+    rows = await bootMemories("world", 3, {
+      ARK_API_KEY: "k",
+      ARK_MEMORY_URL: srv.url,
+    });
+  } finally {
+    console.log = original;
+  }
+  assert.deepEqual(rows, []);
+  assert.equal(
+    lines.filter((l) => l.includes("ark: recall degraded")).length,
+    1,
+    "exactly one degraded line expected",
+  );
+});
+
+test("session-start fallback: targeted empty + boot rows => block from boot rows", async (t) => {
+  const srv = await startBootServer({
+    recallRows: [],
+    bootRows: [
+      { content: "BOOT: always tag releases before deploy", tier: "core", namespace: "world" },
+    ],
+  });
+  t.after(() => srv.stop());
+  const env = { ARK_API_KEY: "test-key", ARK_MEMORY_URL: srv.url };
+  // Compose exactly like index.ts's promptHandler (merge path, two namespaces).
+  const text = promptTextOf({ prompt: { text: "how do I deploy the memory server?" } });
+  const q = extractKeywords(text ?? "");
+  const nsList = ["world", "project:x"];
+  const settled = await Promise.allSettled(nsList.map((ns) => recall(q, env, ns)));
+  let merged = mergeMemories(settled.map((r) => (r.status === "fulfilled" ? r.value : [])));
+  assert.deepEqual(merged, [], "targeted recall must be empty to trigger the fallback");
+  const bootSettled = await Promise.allSettled(nsList.map((ns) => bootMemories(ns, 3, env)));
+  merged = mergeMemories(bootSettled.map((r) => (r.status === "fulfilled" ? r.value : [])));
+  const block = formatMemories(merged, SESSION_START_HEADER);
+  const lines = block.split("\n");
+  assert.equal(lines[0], SESSION_START_HEADER);
+  assert.ok(block.includes("BOOT: always tag releases before deploy"));
+  const bootUrls = srv.urls.filter((u) => u.startsWith("/api/boot"));
+  assert.equal(bootUrls.length, 2, "boot fires once per namespace");
+});
+
+test("session-start fallback: targeted rows => /api/boot NOT called", async (t) => {
+  const srv = await startBootServer({
+    recallRows: [
+      { content: "LESSON: check migrations before deploy", tier: "episodic", namespace: "world" },
+    ],
+    bootRows: [{ content: "BOOT: must never appear" }],
+  });
+  t.after(() => srv.stop());
+  const env = { ARK_API_KEY: "test-key", ARK_MEMORY_URL: srv.url };
+  const text = promptTextOf({ prompt: { text: "deploy please" } });
+  const q = extractKeywords(text ?? "");
+  const results = await recall(q, env, "world");
+  // Mirror the index.ts gate: boot runs ONLY when the merge is empty.
+  let merged = mergeMemories([results]);
+  if (merged.length === 0) {
+    const bootSettled = await Promise.allSettled(["world"].map((ns) => bootMemories(ns, 3, env)));
+    merged = mergeMemories(bootSettled.map((r) => (r.status === "fulfilled" ? r.value : [])));
+  }
+  assert.equal(merged.length, 1);
+  assert.ok(!merged.some((m) => m.content === "BOOT: must never appear"));
+  assert.equal(
+    srv.urls.filter((u) => u.startsWith("/api/boot")).length,
+    0,
+    "boot must NOT be called when targeted recall hit (§4 ruling)",
+  );
+});
+
+test("session-start fallback: both targeted and boot fail => silent, no throw", async (t) => {
+  const srv = await startBootServer({ recallStatus: 500, bootStatus: 500 });
+  t.after(() => srv.stop());
+  const env = { ARK_API_KEY: "k", ARK_MEMORY_URL: srv.url };
+  const original = console.log;
+  console.log = () => {};
+  let merged;
+  try {
+    const results = await recall("can help fix deploy", env, "world");
+    merged = mergeMemories([results]);
+    if (merged.length === 0) {
+      const bootSettled = await Promise.allSettled(["world"].map((ns) => bootMemories(ns, 3, env)));
+      merged = mergeMemories(bootSettled.map((r) => (r.status === "fulfilled" ? r.value : [])));
+    }
+  } finally {
+    console.log = original;
+  }
+  assert.deepEqual(merged, []);
+  assert.equal(formatMemories(merged, SESSION_START_HEADER), "", "silent: no injection");
+});
+
+test("session-start fallback: ARK_NAMESPACE override => boot used for the override ns", async (t) => {
+  const srv = await startBootServer({
+    recallRows: [],
+    bootRows: [
+      { content: "BOOT: override-ns lesson", tier: "episodic", namespace: "proj-y" },
+    ],
+  });
+  t.after(() => srv.stop());
+  const env = { ARK_API_KEY: "test-key", ARK_MEMORY_URL: srv.url };
+  // Mirror the index.ts override path: single recall, single-ns boot fallback.
+  const text = promptTextOf({ prompt: { text: "deploy please" } });
+  const q = extractKeywords(text ?? "");
+  const override = "proj-y";
+  let merged = await recall(q, env, override);
+  const bootNsList = [override];
+  if (merged.length === 0) {
+    const bootSettled = await Promise.allSettled(bootNsList.map((ns) => bootMemories(ns, 3, env)));
+    merged = mergeMemories(bootSettled.map((r) => (r.status === "fulfilled" ? r.value : [])));
+  }
+  assert.equal(merged.length, 1);
+  const block = formatMemories(merged, SESSION_START_HEADER);
+  assert.equal(block.split("\n")[0], SESSION_START_HEADER);
+  assert.ok(block.includes("BOOT: override-ns lesson"));
+  const bootUrls = srv.urls.filter((u) => u.startsWith("/api/boot"));
+  assert.equal(bootUrls.length, 1);
+  assert.ok(bootUrls[0].includes("namespace=proj-y"), `url was ${bootUrls[0]}`);
 });

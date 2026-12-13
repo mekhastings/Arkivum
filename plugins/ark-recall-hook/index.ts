@@ -37,8 +37,9 @@
  */
 import { Plugin } from "@opencode/plugin";
 import { matches } from "./patterns.ts";
-import { recall } from "./recall.ts";
+import { recall, bootMemories, type RecallMemory } from "./recall.ts";
 import { formatMemories, SESSION_START_HEADER } from "./format.ts";
+import { resolveAndProvision, mergeMemories } from "./namespace.ts";
 import {
   SHELL_TOOL_IDS,
   hashCommand,
@@ -49,6 +50,7 @@ import {
   pickChannel,
   promptTextOf,
   claimSessionStart,
+  extractKeywords,
 } from "./helpers.ts";
 
 /** Pending-map key used when an event carries no session id (channel B). */
@@ -64,6 +66,7 @@ export {
   sessionIdOf,
   seenCommand,
   pickChannel,
+  extractKeywords,
 } from "./helpers.ts";
 
 /** EGM N4: at most one "recall injection unavailable" line per 60s (same
@@ -93,6 +96,34 @@ export default Plugin.define({
     const sessionStartSeen = new Set<string>();
     let injectCounter = 0;
     const disposers: Array<() => void> = [];
+    /** Project namespace for the session-start merge (undefined until
+     *  resolved); provisionLogged keeps the single "ark: ..." log line per
+     *  process. Fail-open: resolution failures stay quiet and may retry on a
+     *  later call (the flag is only set once a namespace is actually known). */
+    let projectNamespace: string | undefined;
+    let provisionLogged = false;
+
+    /** Resolve + auto-provision the project namespace (see namespace.ts).
+     *  Logs at most once per process: "ark: provisioned .ark-project ..."
+     *  when the anchor was written, "ark: project namespace=..." when an
+     *  existing file was honored. Never throws. */
+    const ensureProjectNamespace = (startDir?: string): void => {
+      if (provisionLogged || projectNamespace !== undefined) return;
+      try {
+        const dir = startDir ?? process.cwd();
+        const { namespace, provisioned } = resolveAndProvision(dir);
+        if (namespace === "") return; // nothing usable yet; a later call may retry
+        provisionLogged = true;
+        projectNamespace = namespace;
+        console.log(
+          provisioned
+            ? `ark: provisioned .ark-project namespace=${namespace} at ${dir}`
+            : `ark: project namespace=${namespace}`,
+        );
+      } catch {
+        // fail-open: stay quiet, never throw into the host
+      }
+    };
 
     const putInstruction = async (sessionID: string, block: string): Promise<void> => {
       // Defensive access (Experimental upstream API): a missing shape or a
@@ -186,10 +217,18 @@ export default Plugin.define({
     /** WP4 session-start injection: fires on every admitted user prompt
      *  (ctx.session.hook("prompt", ...)); at most ONE attempt per session —
      *  the first prompt with non-blank text — querying recall with that text
-     *  (ARK_NAMESPACE override, default "world") and delivering a
-     *  "Relevant memories:" block through the same append-only
-     *  instructions channel as channel A. Fail-open: missing key, server
-     *  error, or timeout => no injection, never a broken session. */
+     *  (stopword-stripped via extractKeywords, parity with hook.py _keywords:
+     *  the recall API uses strict BM25 AND semantics, so filler words like
+     *  "can you help me" would AND-match almost nothing) against BOTH the
+     *  resolved project namespace and "world" (merged, deduped, capped at 3;
+     *  ARK_NAMESPACE keeps its single-namespace override semantics) and
+     *  delivering a "Relevant memories:" block through the same append-only
+     *  instructions channel as channel A.
+     *  Targeted recall first; /api/boot importance×recency fallback only when
+     *  the targeted merge is empty (shortcomings-report §4 ruling — boot
+     *  ignores the task, so it NEVER replaces a non-empty targeted result).
+     *  Fail-open: missing key, server error, or timeout => no injection,
+     *  never a broken session. */
     const promptHandler = async (event: unknown): Promise<void> => {
       try {
         const sessionID = sessionIdOf(event);
@@ -199,13 +238,62 @@ export default Plugin.define({
         // session's one-shot (a later real prompt can still trigger).
         if (text === undefined) return;
         if (!claimSessionStart(sessionStartSeen, sessionID)) return;
-        const results = await recall(
-          text,
-          undefined,
-          process.env.ARK_NAMESPACE || "world",
-        );
-        if (results.length === 0) return;
-        const block = formatMemories(results, SESSION_START_HEADER);
+
+        // Stopword-stripped query (parity with hook.py _keywords): the recall
+        // API AND-matches every token, so filler words must go or natural
+        // prompts silently recall nothing.
+        const q = extractKeywords(text);
+
+        // Namespace selection: a non-empty ARK_NAMESPACE keeps the existing
+        // single-namespace override semantics (no merge); otherwise query
+        // BOTH the resolved project namespace and "world".
+        const override = process.env.ARK_NAMESPACE;
+        let merged: RecallMemory[];
+        /** Namespaces the /api/boot fallback queries when `merged` is empty
+         *  (the override ns, or the merge list built below). */
+        let bootNsList: string[] = [];
+        if (typeof override === "string" && override !== "") {
+          merged = await recall(q, undefined, override);
+          bootNsList = [override];
+        } else {
+          // Lazy resolution fallback: workspace.ready may never have fired
+          // (or the event domain may be missing); process.cwd() is normally
+          // the project root.
+          if (projectNamespace === undefined) ensureProjectNamespace();
+          // Project FIRST so project memories rank ahead of world memories.
+          const nsList = ["world"];
+          if (
+            typeof projectNamespace === "string" &&
+            projectNamespace !== "" &&
+            projectNamespace !== "world" &&
+            !nsList.includes(projectNamespace)
+          ) {
+            nsList.unshift(projectNamespace);
+          }
+          const settled = await Promise.allSettled(
+            nsList.map((ns) => recall(q, undefined, ns)),
+          );
+          const lists = settled.map((r) =>
+            r.status === "fulfilled" ? r.value : [],
+          );
+          merged = mergeMemories(lists);
+          bootNsList = nsList;
+        }
+        // /api/boot fallback (shortcomings §4 ruling): the strict BM25 AND
+        // recall misses natural-language first prompts entirely, so when the
+        // targeted merge is EMPTY, boot (importance × recency-decay, query-
+        // free) fires per namespace within the SAME one-shot attempt. A
+        // non-empty targeted result is never replaced.
+        if (merged.length === 0) {
+          const bootSettled = await Promise.allSettled(
+            bootNsList.map((ns) => bootMemories(ns, 3)),
+          );
+          merged = mergeMemories(
+            bootSettled.map((r) => (r.status === "fulfilled" ? r.value : [])),
+          );
+        }
+        if (merged.length === 0) return;
+        const block = formatMemories(merged, SESSION_START_HEADER);
         if (block === "") return;
         await putInstruction(sessionID, block);
       } catch {
@@ -248,6 +336,73 @@ export default Plugin.define({
     register(ctx?.tool, "execute.before", handler);
     register(ctx?.session, "context", contextHandler);
     register(ctx?.session, "prompt", promptHandler);
+
+    // Provision the project namespace early. Verified API shape
+    // (node_modules/@opencode/plugin dist/promise/event.d.ts):
+    // EventDomain.subscribe(options?: SubscribeOptions) returns an
+    // AsyncIterable<SelectedEvent<...>> — NOT a callback registration — and
+    // SubscribeOptions filters via `types: ReadonlyArray<...>` and accepts an
+    // `signal` (AbortSignal). The workspace.ready event carries
+    // location.directory (AbsolutePath). If the event domain is missing or
+    // misshapen, skip silently: the lazy path in promptHandler (cwd) covers
+    // it. The AbortController ends the for-await loop on plugin dispose.
+    const eventDomain = (
+      ctx as { event?: { subscribe?: unknown } } | undefined
+    )?.event;
+    if (eventDomain && typeof eventDomain.subscribe === "function") {
+      try {
+        const controller = new AbortController();
+        const stream = (
+          eventDomain.subscribe as (options?: unknown) => unknown
+        )({ types: ["workspace.ready"], signal: controller.signal });
+        if (
+          stream !== null &&
+          typeof stream === "object" &&
+          typeof (stream as AsyncIterable<unknown>)[Symbol.asyncIterator] ===
+            "function"
+        ) {
+          disposers.push(() => {
+            try {
+              controller.abort();
+            } catch {
+              // best-effort cleanup
+            }
+          });
+          void (async () => {
+            try {
+              for await (const evt of stream as AsyncIterable<{
+                type?: unknown;
+                location?: { directory?: unknown };
+                properties?: { location?: { directory?: unknown } };
+              }>) {
+                try {
+                  if (
+                    evt !== null &&
+                    typeof evt === "object" &&
+                    evt.type !== undefined &&
+                    evt.type !== "workspace.ready"
+                  ) {
+                    continue; // defensive: host ignored the types filter
+                  }
+                  const dir =
+                    evt?.location?.directory ??
+                    evt?.properties?.location?.directory;
+                  if (typeof dir === "string" && dir !== "") {
+                    ensureProjectNamespace(dir);
+                  }
+                } catch {
+                  // never throw into the host
+                }
+              }
+            } catch {
+              // stream ended/aborted — fail-open
+            }
+          })();
+        }
+      } catch {
+        // no usable event domain in this build — the lazy path covers it
+      }
+    }
 
     return () => {
       for (const dispose of disposers) {

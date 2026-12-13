@@ -27,6 +27,7 @@ opencode V2 plugin with two injection behaviors, both **advisory** and
 | `helpers.ts` | Pure host-independent helpers (event-shape readers, djb2 hash, dedupe/session-cap map, channel picker, WP4 `promptTextOf`/`claimSessionStart`) — unit-tested directly; `index.ts` needs a live host, so the testable logic lives here. |
 | `patterns.ts` | Pure command-class regex rules (`matches(cmd) -> {id} \| null`). |
 | `recall.ts` | Pure fail-open client for `GET /api/recall` (500 ms timeout, no retry, degraded-log throttle; optional `namespace` argument — WP4). |
+| `namespace.ts` | Pure-ish project-namespace resolution: `slugify`/`parseRepoName`/`readOriginUrl` (git config, dir or worktree), `deriveNamespace` (origin url → manifests → folder basename), `findProjectDir` (bounded upward walk for `.ark-project`/`.git`), `resolveAndProvision` (auto-writes the `.ark-project` anchor), `mergeMemories` (dedupe + cap 3). No plugin API; unit-tested directly. |
 | `format.ts` | Pure renderer: header + up to 3 `- [<tier>] <namespace>: <content>` lines, ~600-char cap. Two headers: the command-class advisory header (default) and `SESSION_START_HEADER` (`"Relevant memories:"`, WP4). |
 | `mock-server.mjs` | Stand-in Arkivum server for demos/tests (port 8781, `PORT` override). |
 | `probe.mjs` | Step-1 probe: log-only `execute.before` hook that dumps the live event shape (also serves as the design's "probe-plugin.mjs"). |
@@ -86,15 +87,29 @@ The installed `@opencode/plugin@2.5.1` typings were the source of truth:
   callback (`ModelHooks` returns `Promise<Registration>`, so awaiting is
   supported), worst case the following step.
 - **Query** = the first user prompt's text, trimmed and capped at 200 chars
-  (`promptTextOf`, `helpers.ts`). Because the `prompt` hook sees the user
+  (`promptTextOf`, `helpers.ts`), with stopwords stripped (`extractKeywords`,
+  parity with `hook.py` `_keywords`) because recall uses strict BM25 AND
+  semantics. Because the `prompt` hook sees the user
   text directly, no namespace-only fallback is needed. A blank first prompt
   does not consume the session's one-shot.
 - **Dedupe** = at most **one attempt per session** (`claimSessionStart`,
   bounded set, oldest evicted at 256). A failed/empty recall is not retried
   within the session — same no-retry-storm philosophy as the command dedupe.
-- **Namespace** = `ARK_NAMESPACE` env override, else `world`, sent as
-  `&namespace=` on the recall query (the dangerous-command path sends no
-  namespace — server-wide search, unchanged).
+- **Namespace** = the session-start recall queries BOTH the resolved **project
+  namespace** (e.g. `project:arkivum`) and `world` — run in parallel, merged,
+  deduped (by `id`, else content), capped at 3, **project first** so project
+  memories rank ahead. The project namespace is resolved from the git origin
+  url, else a manifest name (`package.json`/`pyproject.toml`/`Cargo.toml`/
+  `go.mod`), else the project-folder name (`namespace.ts`), and the
+  `.ark-project` anchor file is **auto-provisioned** (zero manual config) on
+  `workspace.ready` — or lazily from the process CWD on the first prompt if
+  that event never fires. A non-empty **`ARK_NAMESPACE`** env override keeps
+  the old single-namespace semantics (no merge, no provisioning). The
+  dangerous-command path sends no namespace (server-wide search, unchanged).
+- **Boot fallback** = when the targeted recall merges EMPTY, the plugin falls
+  back to `/api/boot` (importance × recency-decay, query-free) per namespace
+  within the same one-shot attempt; boot never replaces a non-empty targeted
+  result (shortcomings-report §4 ruling — boot ignores the task).
 - **Fail-open** = identical to the WP-T path: missing `ARK_API_KEY` logs once
   and stays inert; server error / 401 / 500 ms timeout => no injection, at
   most one throttled `ark: recall degraded (...)` line, never a broken
@@ -170,9 +185,11 @@ cd plugins/ark-recall-hook && npm install
   env before the hook can recall anything (without it the hook logs once and
   stays inert — both behaviors).
 - `ARK_MEMORY_URL` — optional; defaults to `http://127.0.0.1:8765` (set to your memory server's URL when remote).
-- `ARK_NAMESPACE` — optional (WP4); scopes the **session-start** recall to a
-  namespace, defaulting to `world` when unset. Set it to your project namespace
-  (e.g. a `project:slug`) when memories live outside `world`. The
+- `ARK_NAMESPACE` — optional (WP4); when set and non-empty it scopes the
+  **session-start** recall to that SINGLE namespace (override semantics — the
+  world+project merge and `.ark-project` auto-provisioning are skipped). When
+  unset (default), session-start queries `world` plus the auto-resolved/
+  auto-provisioned project namespace (merged, deduped, cap 3). The
   dangerous-command advisory is unaffected (server-wide search).
 
 ### Operator steps still pending (registration is NOT done)
@@ -217,7 +234,8 @@ node --test plugins/ark-recall-hook/tests.mjs
 - Node 22.6–22.17: use `node --experimental-strip-types --test ...`.
 
 Covers the pure modules (`patterns`, `format`, `recall` incl. mock server,
-fail-open paths) and the host-independent helpers re-exported by `index.ts`
+fail-open paths, `namespace` resolution/provisioning/merge) and the
+host-independent helpers re-exported by `index.ts`
 (via `helpers.ts`: event-shape readers, dedupe/session caps, channel picker,
 WP4 `promptTextOf`/`claimSessionStart`). The WP4 session-start path is tested
 end-to-end minus the host glue: `promptTextOf` -> `recall` (mock server /
