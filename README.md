@@ -63,12 +63,9 @@ To seed a demo database instead: `python -m ark_memory.seed_data`.
 
 ## How it works
 
-```mermaid
-graph LR
-    A[opencode / codex / claude] <-->|remember / recall| B[FastAPI service<br/>single writer :8765]
-    B <--> C[(memory.db<br/>SQLite WAL)]
-    D[hook.py<br/>stdlib only] -.->|injects context| A
-```
+<p align="center">
+  <img src="assets/architecture.svg" alt="Arkivum architecture: agents talk to one FastAPI memory server owning a single SQLite WAL; hook.py injects context" width="760"/>
+</p>
 
 **Memories have structure.** Everything is stored in a tier and a namespace. Working memories expire automatically; episodic and learned hold events, fixes, and decisions; core and procedural hold identity, preferences, and durable how-to. Namespaces (`world`, `coding`, `fiction`, `visual-media`, `3d`, `planning`, …) keep domains apart, and `project:<slug>` scopes memory to one project.
 
