@@ -4,17 +4,12 @@
 
 <p align="center">
   <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <a href="https://github.com/mekhastings/Arkivum/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mekhastings/Arkivum/ci.yml?label=deploy" alt="deploy"/></a>
   <img src="https://img.shields.io/badge/coverage-89%25-brightgreen" alt="coverage"/>
   <img src="https://img.shields.io/badge/tests-261%20passed%20%2B%201%20xfail-success" alt="tests"/>
   <img src="https://img.shields.io/badge/version-0.1.115-blue" alt="version"/>
   <img src="https://img.shields.io/badge/status-active%20development-brightgreen" alt="status"/>
   <img src="https://img.shields.io/badge/python-3.11%2B-blue" alt="python"/>
-  <img src="https://img.shields.io/badge/mypy-strict-blue" alt="mypy"/>
-  <img src="https://img.shields.io/badge/ruff-checked-8A2BE2" alt="ruff"/>
   <img src="https://img.shields.io/badge/license-MIT-green" alt="license"/>
-  <img src="https://img.shields.io/badge/WAL-FTS5%20BM25%20AND-orange" alt="fts"/>
-  <img src="https://img.shields.io/badge/memory-600M%20%7C%2035%25%20CPU-lightgrey" alt="guardrails"/>
 </p>
 
 <p align="center">
@@ -24,10 +19,6 @@
 
 <p align="center">
   <code>REST @ :8765/api/*</code> • <code>MCP @ :8765/mcp</code> • <code>hook @ :8765/hook.py</code> • <code>UI @ :8765/ui</code> • <code>hook stdlib only</code>
-</p>
-
-<p align="center">
-  <b>▶ <a href="docs/arkivum-tour.html">Animated architecture tour</a></b> — <i>"One memory's day"</i>: 12 scenario-driven slides, beat-by-beat animation, playback controls (prev / pause / next · space), reading-aware pacing, high-contrast locked viewport — self-contained, works offline (no CDN) · <a href="docs/arkivum-tour-embed.md">embed guide</a>
 </p>
 
 ---
@@ -371,23 +362,7 @@ See `.agents/skills/ark-memory/SKILL.md:111-130` for the criteria table.
 
 ### Stack at a glance (v0.1.115 — active development, not beta)
 
-`Python 3.11+ · FastAPI 0.141 · uvicorn 0.52 · aiosqlite 0.22 · SQLite WAL + FTS5 (porter) + sqlite-vec 0.1.9 · pydantic 2.13 · MCP 2.1 (stdio + Streamable HTTP) · hook (stdlib urllib only) · force-graph 1.52 + chart.js 4.4 UI (vite 7.3 / vitest 3.2, Node 22) · systemd · GitHub Actions (self-hosted runner) · pytest + ruff + mypy --strict`
-
-| Layer | Pinned (verified 2026-12-13) | Floor in `pyproject.toml` |
-|---|---|---|
-| `fastapi` | `0.141.1` | `>=0.110` |
-| `uvicorn[standard]` | `0.52.4` | `>=0.29` |
-| `aiosqlite` | `0.22.1` | `>=0.20` |
-| `pydantic` | `2.13.5` | `>=2.6` |
-| `python-multipart` | `0.0.32` | `>=0.0.9` |
-| `httpx` | `0.28.1` | `>=0.27` |
-| `anyio` | `4.14.2` | `>=4.3` |
-| `mcp` | `2.1.1` | `>=2.1` |
-| `sqlite-vec` | `0.1.9` | `>=0.1.9` |
-| `fastembed` (opt-in local ANN) | `0.9.1` (pinned `==`) + `onnxruntime 1.27.0` CPU | `onnxruntime>=1.17,<1.33` |
-| UI `vite` / `vitest` / `happy-dom` | `7.3.8` / `3.2.7` / `21.0.4` | `^7.0.0` / `^3.0.0` / `^21.0.4` |
-| UI `force-graph` / `chart.js` | `1.52.0` / `4.4.0` | `^1.44.0` / `^4.4.0` |
-| `node` (CI) | `22` | engines `>=20.19 <21 or >=22.12` |
+`Python 3.11+ · FastAPI 0.141 · SQLite WAL + FTS5 full-text recall (+ sqlite-vec ANN) · MCP (stdio + HTTP) · stdlib-only hook · force-graph UI (Node 22) · systemd + GitHub Actions`
 
 ---
 ### License
