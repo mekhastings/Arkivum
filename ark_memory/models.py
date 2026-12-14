@@ -38,9 +38,23 @@ class RetainBatchRequest(BaseModel):
     items: List[RetainRequest] = Field(min_length=1, max_length=100)
 
 
+class DigestRequest(BaseModel):
+    # Phase 4 (plan 4.1): session-end digest auto-capture payload. The server
+    # truncates the transcript to a budget BEFORE prompting (app.py
+    # TRANSCRIPT_BUDGET_CHARS, keeps the tail); the generous body cap keeps
+    # oversized client payloads a 422 instead of unbounded memory pressure.
+    namespace: str = Field(pattern=r"^[a-z0-9:_\-\.]+$", description="world|coding|music|art|visual-media|planning|project:slug")
+    agent: Optional[str] = Field(default=None, max_length=64)
+    transcript: str = Field(min_length=1, max_length=200000)
+    harness: Optional[str] = Field(default=None, max_length=64)
+
+
 class FeedbackRequest(BaseModel):
     memory_id: str = Field(min_length=1, max_length=64)
     score: float = Field(ge=-1.0, le=1.0, description="thumbs: +1 up, -1 down")
+    # Phase 4 (plan 4.1): optional correction text attached to a thumbs-down;
+    # captured as a high-importance episodic claim when the vote lands.
+    correction: Optional[str] = Field(default=None, max_length=2000)
 
 
 class MergeRequest(BaseModel):

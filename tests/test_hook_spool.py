@@ -11,6 +11,7 @@
 """
 import io
 import json
+import sys
 import urllib.error
 import urllib.request
 
@@ -178,3 +179,179 @@ def test_flush_keeps_item_when_server_under_reports(spool, monkeypatch):
     assert hook._spool_flush() == 1
     remaining = [json.loads(ln) for ln in spool.read_text(encoding="utf-8").splitlines()]
     assert [p["content"] for p in remaining] == ["memory 1"]
+
+
+# --- Phase 4: --session-end auto-capture (posts to /api/digest) -------------
+#
+# Client contract: 200 {"captured": N} -> ok; 422 -> terminal 'rejected',
+# never spooled (same contract as retain); transport error / 5xx -> retryable,
+# spooled with an '_endpoint' marker so _spool_flush routes it back to
+# /api/digest. Legacy (unmarked) spool entries must still flush to the
+# retain batch path unchanged.
+
+
+def test_session_end_server_down_spools_with_endpoint_marker(
+    spool, monkeypatch, capsys
+):
+    # chdir out of the repo: the repo-root .ark-project outranks ARK_PROJECT
+    # in the resolution ladder, so isolate cwd like test_hook_digest does.
+    monkeypatch.chdir(spool.parent)
+    monkeypatch.setenv("ARK_PROJECT", "proj-x")
+
+    def boom(req, timeout=None):
+        raise urllib.error.URLError("network down")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert hook.session_end("first line\nsecond line", turns=20) is False
+    out = capsys.readouterr().out
+    assert "session-end spooled (will retry on next success)" in out
+    lines = spool.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    payload = json.loads(lines[0])
+    assert payload["_endpoint"] == "/api/digest"
+    assert payload["transcript"] == "first line\nsecond line"
+    assert payload["namespace"] == "proj-x"
+    assert payload["harness"] == "opencode"
+    assert payload["agent"] is None
+
+
+def test_session_end_200_posts_to_digest_and_spools_nothing(
+    spool, monkeypatch, capsys
+):
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen["url"] = req.full_url
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"captured": 2})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert hook.session_end("a\nb", namespace="world") is True
+    assert seen["url"].endswith("/api/digest")
+    assert seen["body"]["transcript"] == "a\nb"
+    assert seen["body"]["harness"] == "opencode"
+    assert not spool.exists()
+    out = capsys.readouterr().out
+    assert "session-end captured 2 claim(s)" in out
+    assert "spooled" not in out
+
+
+def test_session_end_422_is_terminal_and_not_spooled(spool, monkeypatch, capsys):
+    def boom(req, timeout=None):
+        raise urllib.error.HTTPError(
+            "http://fake/api/digest", 422, "Unprocessable Entity", {}, io.BytesIO(b"{}")
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert hook.session_end("poison transcript", namespace="world") is False
+    assert not spool.exists()  # terminal drop, never queued
+    out = capsys.readouterr().out
+    assert "session-end rejected (server 422) -- dropped" in out
+    assert "spooled" not in out
+
+
+def test_flush_routes_marked_digest_and_legacy_entries(spool, monkeypatch):
+    # backward compat: one legacy (unmarked) retain entry + one marked
+    # session-digest entry in the same spool file.
+    marked = {**_payload(1), "transcript": "session tail", "_endpoint": "/api/digest"}
+    _seed(spool, [_payload(0), marked])
+    bodies = {}
+
+    def fake(req, timeout=None):
+        if req.full_url.endswith("/api/digest"):
+            bodies["digest"] = json.loads(req.data.decode())
+            return _FakeResp({"captured": 1})
+        bodies["batch"] = json.loads(req.data.decode())["items"]
+        return _FakeResp({"results": [{"index": 0, "status": "created"}]})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    assert hook._spool_flush() == 2
+    # marker stripped at POST time -- the server never sees it
+    assert "_endpoint" not in bodies["digest"]
+    assert bodies["digest"]["transcript"] == "session tail"
+    # legacy entry went through the unchanged batch path
+    assert [p["content"] for p in bodies["batch"]] == ["memory 0"]
+    assert "_endpoint" not in bodies["batch"][0]
+    assert not spool.exists()
+
+
+def test_session_end_bounds_to_last_n_lines(spool, monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"captured": 1})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    text = "\n".join(f"line {i}" for i in range(50))
+    assert hook.session_end(text, namespace="world", turns=20) is True
+    assert seen["body"]["transcript"].splitlines() == [
+        f"line {i}" for i in range(30, 50)
+    ]
+
+
+def test_session_end_nonpositive_turns_falls_back_to_20(spool, monkeypatch):
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"captured": 1})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    text = "\n".join(f"line {i}" for i in range(50))
+    assert hook.session_end(text, namespace="world", turns=0) is True
+    assert seen["body"]["transcript"].splitlines() == [
+        f"line {i}" for i in range(30, 50)
+    ]
+
+
+def test_session_end_cli_file_path(spool, monkeypatch, tmp_path, capsys):
+    transcript = tmp_path / "session.txt"
+    transcript.write_text("decision: use WAL\nchit chat\n", encoding="utf-8")
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"captured": 1})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["hook", "--session-end", str(transcript), "--namespace", "world"],
+    )
+    hook.main()
+    assert seen["body"]["transcript"] == "decision: use WAL\nchit chat"
+    assert seen["body"]["namespace"] == "world"
+    out = capsys.readouterr().out
+    assert "session-end captured 1 claim(s)" in out
+
+
+def test_session_end_cli_stdin(spool, monkeypatch, capsys):
+    seen = {}
+
+    def fake(req, timeout=None):
+        seen["body"] = json.loads(req.data.decode())
+        return _FakeResp({"captured": 1})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("from stdin tail\n"))
+    monkeypatch.setattr(
+        "sys.argv", ["hook", "--session-end", "--namespace", "world"]
+    )
+    hook.main()
+    assert seen["body"]["transcript"] == "from stdin tail"
+    out = capsys.readouterr().out
+    assert "session-end captured 1 claim(s)" in out
+
+
+def test_session_end_cli_empty_input_never_posts(spool, monkeypatch, capsys):
+    def boom(req, timeout=None):
+        raise AssertionError("urlopen must not be called for empty session-end")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(sys, "stdin", io.StringIO("   \n"))
+    monkeypatch.setattr("sys.argv", ["hook", "--session-end"])
+    hook.main()
+    out = capsys.readouterr().out
+    assert "session-end empty -- nothing stored" in out
+    assert not spool.exists()
