@@ -34,7 +34,28 @@
  * Tool-id assumption: the shell tool id is "bash" or "shell" — BOTH are
  * accepted defensively until the live probe (probe.mjs) confirms which one
  * this opencode build uses. See README "Assumptions".
+ *
+ * WP-D (Phase 4 auto-capture) adds a session-end transcript capture on the
+ * genuine idle session hook ctx.session.hook("experimental.idle", ...):
+ * SessionHooks["experimental.idle"] is typed in the installed declarations
+ * (dist/promise/session.d.ts:214) and its event carries { sessionID,
+ * background } (SessionIdle, session.d.ts:193-196 — "Runs when a Session
+ * finishes model work and has no pending input, just before it goes idle.
+ * It does not run after interruption, failure, or control-only work"). An
+ * event-bus "session.idle" type also exists (@opencode/client OpenCodeEvent
+ * union, dist/promise/client.d.ts:429), but the session hook is the
+ * first-class surface this plugin already registers against. The capture
+ * spawns `python <repo>/ark_memory/hook.py --session-end <transcript-file>`
+ * fire-and-forget (detached, unref'd, hard kill timeout) — the stdlib
+ * transport rule stays in Python; TS never speaks HTTP here. Kill switch:
+ * ARK_SESSION_CAPTURE === "false" skips it entirely. See README
+ * "Session-end capture".
  */
+import { spawn } from "node:child_process";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Plugin } from "@opencode/plugin";
 import { matches } from "./patterns.ts";
 import { recall, bootMemories, type RecallMemory } from "./recall.ts";
@@ -78,6 +99,76 @@ function logInjectionUnavailable(reason: string): void {
   if (now - lastInjectUnavailableLogAt < INJECT_LOG_INTERVAL_MS) return;
   lastInjectUnavailableLogAt = now;
   console.log(`ark: recall injection unavailable (${reason})`);
+}
+
+/** WP-D: ark_memory/hook.py resolved relative to THIS plugin file (ESM —
+ *  package.json "type": "module", so import.meta.url): <repo>/plugins/
+ *  ark-recall-hook -> <repo>/ark_memory/hook.py. */
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url));
+const HOOK_PY_PATH = resolve(PLUGIN_DIR, "..", "..", "ark_memory", "hook.py");
+
+/** WP-D quiet window (ms): the experimental.idle hook fires after EVERY
+ *  finished turn, so captures are debounced to at most one per session per
+ *  window. Override with ARK_SESSION_CAPTURE_QUIET_MS (positive integer). */
+const CAPTURE_QUIET_MS = (() => {
+  const raw = Number.parseInt(process.env.ARK_SESSION_CAPTURE_QUIET_MS ?? "", 10);
+  return Number.isFinite(raw) && raw > 0 ? raw : 600_000;
+})();
+/** Last messages included in the transcript (parity with hook.py
+ *  --session-turns default 20 — WP-B contract). */
+const CAPTURE_MAX_MESSAGES = 20;
+/** Total transcript char cap (keeps the temp file + POST body bounded). */
+const CAPTURE_MAX_CHARS = 100_000;
+/** ctx.session.context() read guard (ms): the host may await the idle hook,
+ *  so a slow transcript read must not stall the session's idle transition. */
+const CAPTURE_CONTEXT_TIMEOUT_MS = 3_000;
+/** Subprocess hard-kill timeout (ms): the capture never outlives its
+ *  welcome; the plugin never waits on it (detached + unref'd). */
+const CAPTURE_KILL_MS = 10_000;
+/** Bound for the per-session capture timestamps (oldest-inserted evicted —
+ *  same pattern as claimSessionStart). */
+const CAPTURE_SESSION_CAP = 256;
+
+/** Pure transcript renderer (module scope: no plugin API, testable): last
+ *  CAPTURE_MAX_MESSAGES user/assistant TEXT turns -> "## <role>\n<text>"
+ *  blocks. Defensive against any message shape (unknown in, strings out);
+ *  shapes verified against @opencode/client generated types:
+ *  SessionMessageUser { type: "user", text: string } (types.d.ts:1815-1828)
+ *  and SessionMessageAssistant { type: "assistant", content: parts }
+ *  (types.d.ts:4301-4328) with text parts { type: "text", text: string }
+ *  (SessionMessageAssistantText, types.d.ts:956-960). Reasoning/tool parts
+ *  are deliberately skipped — prose only, keeps the digest input clean. */
+export function transcriptFromMessages(messages: unknown): string {
+  if (!Array.isArray(messages)) return "";
+  const chunks: string[] = [];
+  let chars = 0;
+  for (const msg of messages.slice(-CAPTURE_MAX_MESSAGES)) {
+    if (msg === null || typeof msg !== "object") continue;
+    const m = msg as { type?: unknown; text?: unknown; content?: unknown };
+    let text = "";
+    if (m.type === "user" && typeof m.text === "string") {
+      text = m.text;
+    } else if (m.type === "assistant" && Array.isArray(m.content)) {
+      text = (m.content as unknown[])
+        .filter(
+          (p): p is { text: string } =>
+            p !== null &&
+            typeof p === "object" &&
+            (p as { type?: unknown }).type === "text" &&
+            typeof (p as { text?: unknown }).text === "string",
+        )
+        .map((p) => p.text)
+        .join("\n");
+    }
+    const trimmed = text.trim();
+    if (trimmed === "") continue;
+    const role = typeof m.type === "string" ? m.type : "message";
+    const chunk = `## ${role}\n${trimmed}\n\n`;
+    if (chars + chunk.length > CAPTURE_MAX_CHARS) break;
+    chunks.push(chunk);
+    chars += chunk.length;
+  }
+  return chunks.join("");
 }
 
 export default Plugin.define({
@@ -301,6 +392,133 @@ export default Plugin.define({
       }
     };
 
+    /** WP-D capture state: per-session last-capture timestamps (debounce). */
+    const lastCaptureAt = new Map<string, number>();
+    let captureMissingLogged = false;
+
+    /** Debounce guard: true the first time a session is captured within (or
+     *  after) the quiet window, false if it was captured moments ago. */
+    const claimCaptureWindow = (sessionID: string): boolean => {
+      const now = Date.now();
+      const prev = lastCaptureAt.get(sessionID);
+      if (prev !== undefined && now - prev < CAPTURE_QUIET_MS) return false;
+      lastCaptureAt.set(sessionID, now);
+      while (lastCaptureAt.size > CAPTURE_SESSION_CAP) {
+        const oldest = lastCaptureAt.keys().next().value;
+        if (oldest === undefined) break;
+        lastCaptureAt.delete(oldest);
+      }
+      return true;
+    };
+
+    /** WP-D fire-and-forget: write the transcript to a temp file and spawn
+     *  `python <repo>/ark_memory/hook.py --session-end <transcript-file>`
+     *  (WP-B contract: file arg or stdin; the file arg is used so failures
+     *  stay inspectable). Python executable override:
+     *  ARK_SESSION_CAPTURE_PY. Detached + unref'd + hard kill after
+     *  CAPTURE_KILL_MS — the host event loop never waits on the capture. */
+    const fireCapture = (sessionID: string, transcript: string): void => {
+      try {
+        if (!existsSync(HOOK_PY_PATH)) {
+          if (!captureMissingLogged) {
+            captureMissingLogged = true;
+            console.log(`ark: session capture disabled (${HOOK_PY_PATH} not found)`);
+          }
+          return;
+        }
+        const safeId = sessionID.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
+        const file = join(
+          tmpdir(),
+          `ark-session-capture-${safeId}-${Date.now()}.txt`,
+        );
+        writeFileSync(file, transcript, "utf8");
+        const python = process.env.ARK_SESSION_CAPTURE_PY ?? "python";
+        const child = spawn(python, [HOOK_PY_PATH, "--session-end", file], {
+          stdio: "ignore",
+          detached: true,
+          windowsHide: true,
+        });
+        const cleanup = (): void => {
+          try {
+            unlinkSync(file);
+          } catch {
+            // best-effort temp cleanup
+          }
+        };
+        const killer = setTimeout(() => {
+          try {
+            child.kill();
+          } catch {
+            // already gone
+          }
+        }, CAPTURE_KILL_MS);
+        child.on("error", () => {
+          clearTimeout(killer);
+          cleanup();
+        });
+        child.on("exit", () => {
+          clearTimeout(killer);
+          cleanup();
+        });
+        child.unref(); // the plugin must not wait on the capture
+      } catch {
+        // fail-open: a capture failure is never a plugin failure
+      }
+    };
+
+    /** WP-D session-end capture trigger (see module header for the d.ts
+     *  evidence): registered on ctx.session.hook("experimental.idle", ...).
+     *  Kill switch ARK_SESSION_CAPTURE === "false" skips entirely; the
+     *  transcript comes from ctx.session.context({ sessionID }) — a real
+     *  SessionDomain member (dist/promise/session.d.ts:216,
+     *  Pick<SessionApi, ..., "context", ...>; client signature
+     *  (input: { sessionID }) => Promise<SessionMessageInfo[]>,
+     *  @opencode/client/dist/promise/client.d.ts:313) — race-guarded by
+     *  CAPTURE_CONTEXT_TIMEOUT_MS so a slow read can never stall the idle
+     *  transition. A failed/unavailable read degrades to a minimal marker
+     *  transcript (documented limitation: session id + timestamp only —
+     *  no API is fabricated). */
+    const idleHandler = async (event: unknown): Promise<void> => {
+      try {
+        if (process.env.ARK_SESSION_CAPTURE === "false") return; // kill switch
+        const sessionID = sessionIdOf(event);
+        if (sessionID === undefined) return;
+        if (!claimCaptureWindow(sessionID)) return; // debounce per quiet window
+
+        let messages: unknown = null;
+        try {
+          const session = ctx?.session as { context?: unknown } | undefined;
+          if (typeof session?.context === "function") {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            messages = await Promise.race([
+              (
+                session.context as (input: {
+                  sessionID: string;
+                }) => Promise<unknown>
+              )({ sessionID }),
+              new Promise<null>((res) => {
+                timer = setTimeout(() => res(null), CAPTURE_CONTEXT_TIMEOUT_MS);
+              }),
+            ]);
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        } catch {
+          // fail-open: fall through to the marker transcript
+        }
+
+        const body = transcriptFromMessages(messages);
+        const header = `# ark session capture\n# session: ${sessionID}\n# captured: ${new Date().toISOString()}\n\n`;
+        fireCapture(
+          sessionID,
+          body === ""
+            ? `${header}(no transcript available via ctx.session.context)\n`
+            : `${header}${body}`,
+        );
+      } catch {
+        // Never throw into the host (same contract as every handler above).
+      }
+    };
+
     const register = (
       domain: unknown,
       name: string,
@@ -336,6 +554,9 @@ export default Plugin.define({
     register(ctx?.tool, "execute.before", handler);
     register(ctx?.session, "context", contextHandler);
     register(ctx?.session, "prompt", promptHandler);
+    // WP-D session-end capture trigger (dist/promise/session.d.ts:214 —
+    // SessionHooks["experimental.idle"]: SessionIdle { sessionID, background }).
+    register(ctx?.session, "experimental.idle", idleHandler);
 
     // Provision the project namespace early. Verified API shape
     // (node_modules/@opencode/plugin dist/promise/event.d.ts):
@@ -415,6 +636,7 @@ export default Plugin.define({
       seen.clear();
       pending.clear();
       sessionStartSeen.clear();
+      lastCaptureAt.clear();
     };
   },
 });

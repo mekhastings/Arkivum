@@ -5,6 +5,7 @@ import math
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 import logging
 
@@ -18,13 +19,21 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .db import HDD_PRAGMAS, SCHEMA, init_db, new_id, now_ts
-from .models import FeedbackRequest, MergeRequest, RetainBatchRequest, RetainRequest, Tier
+from .models import (
+    DigestRequest,
+    FeedbackRequest,
+    MergeRequest,
+    RetainBatchRequest,
+    RetainRequest,
+    Tier,
+)
 from .schema_migration import apply_schema_migration, repair_legacy_fts_triggers
 from .util import content_hash
 from .redaction import scrim_content
 from ark_memory.tiering import identify_content_type, get_tier_transition
 from ark_memory import embed_local  # WP-B1: safe at module level — embed_local lazy-loads fastembed inside _get_model
 from ark_memory import merge_ops  # remediation Phase 1: merge validation shared with the cron auto-merge worker
+from ark_memory import llm_client  # Phase 4: LLM choke point; attribute call keeps it monkeypatchable
 
 # --- sanitization for FTS5 ---
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -1539,6 +1548,174 @@ async def retain_batch(req: RetainBatchRequest, db: aiosqlite.Connection = Depen
     return JSONResponse(status_code=201, content={"results": results})
 
 
+# --- Phase 4: session-end digest auto-capture (plan 4.1/4.2) ---
+
+# Transcript budget applied BEFORE prompting: keep the TAIL (most recent
+# content is where decisions land). The models.py body cap (200k) keeps
+# oversized client payloads a 422 instead.
+TRANSCRIPT_BUDGET_CHARS = 24000
+_DIGEST_MAX_TOKENS = 1024
+
+# Plan 4.2 defaults. Guarded loader below mirrors the established convention
+# (consolidate.load_consolidate_config / merge_apply.load_min_sim): missing
+# file / bad JSON / corrupt value -> defaults, validated per key.
+DEFAULT_DIGEST_MAX_CLAIMS = 5
+DEFAULT_DIGEST_TTL_DAYS = 7
+_HEURISTICS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "heuristics_config.json"
+)
+
+_DIGEST_SYSTEM_PROMPT = (
+    "You are the session-digest extractor for a memory store. From the "
+    "transcript, extract ONLY salient claims of these types: decision, "
+    "correction, preference, root-cause, path-url. Ignore chit-chat, "
+    "pleasantries, and narration. Reply with ONLY a JSON array -- no prose, "
+    'no markdown fences -- shaped [{"claim_type": "<type>", "text": "<claim>"}]. '
+    "If nothing is salient, reply with []."
+)
+
+
+def _load_session_capture_config() -> dict:
+    """``session_capture`` section of heuristics_config.json; any failure -> defaults.
+
+    Guarded per key like consolidate.load_consolidate_config: a partial or
+    corrupt section still yields usable values (max_claims >= 1, ttl_days >= 0;
+    anything outside those ranges is corrupt config, not intent).
+    """
+    cfg = {"max_claims": DEFAULT_DIGEST_MAX_CLAIMS, "ttl_days": DEFAULT_DIGEST_TTL_DAYS}
+    try:
+        with open(_HEURISTICS_PATH, encoding="utf-8") as f:
+            raw = json.load(f).get("session_capture")
+    except (OSError, ValueError, TypeError, AttributeError):
+        # missing file / bad JSON / non-dict config -> defaults
+        return cfg
+    if not isinstance(raw, dict):
+        return cfg
+    try:
+        claims = int(raw.get("max_claims", DEFAULT_DIGEST_MAX_CLAIMS))
+        if claims >= 1:
+            cfg["max_claims"] = claims
+    except (TypeError, ValueError):
+        pass
+    try:
+        days = int(raw.get("ttl_days", DEFAULT_DIGEST_TTL_DAYS))
+        if days >= 0:
+            cfg["ttl_days"] = days
+    except (TypeError, ValueError):
+        pass
+    return cfg
+
+
+def _parse_digest_claims(raw: str) -> Optional[list]:
+    """Parse the LLM digest reply into [{"claim_type", "text"}]; None on ANY failure.
+
+    Unparseable JSON, a non-list top level, or any malformed entry -> None:
+    unparseable output means capture NOTHING (plan line 134 -- never
+    partial-guess). Code fences (```json ... ```) are stripped if present.
+    """
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].lstrip().startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        logging.warning("digest: LLM reply unparseable; capturing nothing")
+        return None
+    if not isinstance(data, list):
+        logging.warning("digest: reply is %s, not a list; capturing nothing", type(data).__name__)
+        return None
+    claims = []
+    for item in data:
+        if not isinstance(item, dict):
+            logging.warning("digest: non-object claim entry; capturing nothing")
+            return None
+        ctype, ctext = item.get("claim_type"), item.get("text")
+        if (
+            not isinstance(ctype, str)
+            or not isinstance(ctext, str)
+            or not ctype.strip()
+            or not ctext.strip()
+        ):
+            logging.warning("digest: malformed claim entry; capturing nothing")
+            return None
+        claims.append({"claim_type": ctype.strip(), "text": ctext.strip()})
+    return claims
+
+
+@app.post("/api/digest", dependencies=[Depends(require_api_key)])
+async def digest(req: DigestRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
+    """Phase 4 (plan 4.1): session-end digest auto-capture.
+
+    Truncates the transcript to TRANSCRIPT_BUDGET_CHARS (keeping the TAIL),
+    extracts salient claims through the Phase 3 LLM choke point
+    (ark_memory.llm_client.complete), and retains up to session_capture
+    max_claims of them as working-tier memories with a ttl_days TTL.
+    Degraded mode is structural: LLM down -> capture NOTHING with
+    {"captured": 0, "reason": "llm_unavailable"}; unparseable reply ->
+    capture NOTHING. No regex salience fallback exists by design (locked
+    decision, plan line 134: degraded capture means "no capture").
+    """
+    cfg = _load_session_capture_config()
+    transcript = req.transcript
+    if len(transcript) > TRANSCRIPT_BUDGET_CHARS:
+        transcript = transcript[-TRANSCRIPT_BUDGET_CHARS:]
+
+    messages = [
+        {"role": "system", "content": _DIGEST_SYSTEM_PROMPT},
+        {"role": "user", "content": transcript},
+    ]
+    try:
+        raw = llm_client.complete(messages, max_tokens=_DIGEST_MAX_TOKENS)
+    except Exception:
+        # llm_client.complete never raises by contract; degrade-open anyway.
+        logging.exception("digest: LLM call raised; treating as unavailable")
+        raw = None
+    if raw is None:
+        return {"captured": 0, "reason": "llm_unavailable"}
+
+    claims = _parse_digest_claims(raw)
+    if not claims:
+        # [] (nothing salient) or unparseable: retain nothing, no reason key.
+        return {"captured": 0}
+
+    digest_id = uuid.uuid4().hex
+    max_claims = cfg["max_claims"]
+    captured = 0
+    for claim in claims[:max_claims]:
+        try:
+            status, _res = await _retain_one(
+                db,
+                RetainRequest(
+                    tier=Tier.working,
+                    namespace=req.namespace,
+                    content=claim["text"],
+                    kind="digest-claim",
+                    agent=req.agent,
+                    ttl_seconds=cfg["ttl_days"] * 86400,
+                    harness=req.harness,
+                    metadata={"claim_type": claim["claim_type"], "source_episode_id": digest_id},
+                ),
+            )
+        except Exception:
+            # degrade-open: a poison claim (e.g. over-length text) is skipped
+            # and the rest still commit -- same philosophy as retain_batch.
+            logging.exception("digest: claim retain failed; skipping")
+            continue
+        if status in (200, 201):
+            # 201 = fresh insert; 200 = exact/near duplicate fold -- the row
+            # exists either way, so both count as captured.
+            captured += 1
+    await db.commit()
+    if _maintenance_wake is not None:
+        _maintenance_wake.set()
+    return {"captured": captured, "digest_id": digest_id}
+
+
 @app.get("/api/recall", dependencies=[Depends(require_api_key)])
 async def recall(
     q: str = Query(min_length=1, max_length=500),
@@ -1778,6 +1955,11 @@ async def feedback(
     in-memory only -- it resets on restart and is per-worker (F6; revisit
     with per-client keys). Direct busy_timeout-guarded write (local mode);
     no writer-queue hop needed for a single UPDATE.
+
+    Phase 4 (plan 4.1): when score < 0 and a `correction` text is attached,
+    the correction is ALSO retained as a high-importance episodic claim
+    (claim_type=correction). Additive: the nudge, 404 and dedup behavior are
+    unchanged; the response gains one bool (`correction_captured`).
     """
     ip = request.client.host if request.client else "unknown"
     hour = now_ts() // 3600
@@ -1802,10 +1984,42 @@ async def feedback(
         cutoff = hour - 24
         for k in [k for k, h in _feedback_seen.items() if h < cutoff]:
             _feedback_seen.pop(k, None)
+    # Phase 4 (plan 4.1): a thumbs-down may carry the correction text --
+    # capture it as a high-importance episodic claim. Scope choice: the
+    # correction rides the SAME event as the vote, so a re-vote suppressed by
+    # dedup (returned early above) skips the correction too; only a vote that
+    # actually landed here captures one. Commits together with the nudge.
+    correction_captured = False
+    if req.score < 0 and req.correction is not None and req.correction.strip():
+        try:
+            ns_cur = await db.execute(
+                "SELECT namespace FROM memories WHERE id = ?", (req.memory_id,)
+            )
+            ns_row = await ns_cur.fetchone()
+            cstatus, _cres = await _retain_one(
+                db,
+                RetainRequest(
+                    tier=Tier.episodic,
+                    namespace=ns_row["namespace"] if ns_row is not None else "world",
+                    content=req.correction.strip(),
+                    kind="correction",
+                    importance=0.85,
+                    metadata={"claim_type": "correction", "feedback_for": req.memory_id},
+                ),
+            )
+            correction_captured = cstatus in (200, 201)
+        except Exception:
+            # degrade-open: capture failure never fails the vote itself.
+            logging.exception("feedback: correction capture failed; nudge stands")
     await db.commit()
     cur = await db.execute("SELECT importance FROM memories WHERE id = ?", (req.memory_id,))
     new_imp = (await cur.fetchone())["importance"]
-    return {"status": "ok", "memory_id": req.memory_id, "importance": new_imp}
+    return {
+        "status": "ok",
+        "memory_id": req.memory_id,
+        "importance": new_imp,
+        "correction_captured": correction_captured,
+    }
 
 
 # merge_ops.MergeError code -> (HTTP status, detail) for POST /api/merge.

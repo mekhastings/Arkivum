@@ -213,6 +213,47 @@ def _post_retain(payload: dict, label: str = "remember") -> str:
         return "fail"
 
 
+_SPOOL_MARKER = "_endpoint"  # spool-line marker field; absent -> /api/retain
+                             # (legacy entries), "/api/digest" -> session-end
+
+
+def _post_digest(payload: dict, label: str = "session_end") -> tuple:
+    """Phase 4: POST one session-digest payload to POST /api/digest (the
+    auto-capture endpoint; WP-A owns the server side). Returns
+    (status, captured): status in 'ok' (2xx), 'rejected' (422 terminal --
+    same never_persist contract as _post_retain, never spooled), 'fail'
+    (transport error / 5xx -- retryable, spool it). captured is the
+    server's count from the 200 body ({"captured": N}); None when the body
+    is missing/unparsable. Never raises. `label` names the degraded-mark
+    source, mirroring _post_retain's convention."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        f"{_base_url()}/api/digest",
+        data=data,
+        headers={**_headers(), "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_RETAIN_TIMEOUT) as r:
+            body = r.read()
+        captured = None
+        try:
+            captured = json.loads(body.decode()).get("captured")
+        except Exception:
+            pass  # unreadable body: still 'ok', captured stays None
+        return "ok", captured
+    except urllib.error.HTTPError as exc:
+        if exc.code == 422:
+            # terminal refusal: retrying would poison the spool forever
+            # (same 422 contract as /api/retain).
+            return "rejected", None
+        _mark_degraded(label, exc)
+        return "fail", None
+    except Exception as exc:
+        _mark_degraded(label, exc)
+        return "fail", None
+
+
 _BATCH_MAX = 100     # server contract: /api/retain_batch accepts 1-100 items
 _BATCH_TIMEOUT = 15.0  # batches are slower than single retains; a timeout
                        # keeps the chunk for the next flush (dedup = idempotent)
@@ -260,7 +301,9 @@ def _post_retain_batch(payloads: list):
 
 
 def _spool_flush() -> int:
-    """Retry queued retains via POST /api/retain_batch (chunks of _BATCH_MAX).
+    """Retry queued retains via POST /api/retain_batch (chunks of _BATCH_MAX);
+    Phase 4: '_endpoint'-marked session-digest entries bypass the batch path
+    and post one-by-one to /api/digest (marker stripped at POST time).
     Returns delivered count. Client contract (admin_guide.md): drop 'rejected'
     (never_persist) items permanently; 'error' items were NOT persisted and
     are re-sent on the next flush; a batch transport failure keeps the whole
@@ -281,10 +324,31 @@ def _spool_flush() -> int:
             payloads.append(json.loads(ln))
         except json.JSONDecodeError:
             continue  # corrupt line: drop
+    # Phase 4: session-end entries carry a '_endpoint' marker and have no
+    # batch endpoint, so they are posted one-by-one to /api/digest below;
+    # everything else (unmarked = legacy /api/retain shape) keeps the
+    # existing batch path unchanged -- old spool files flush as before.
+    retain_payloads: list = []
+    digest_payloads: list = []
+    for p in payloads:
+        if isinstance(p, dict) and p.get(_SPOOL_MARKER) == "/api/digest":
+            digest_payloads.append(p)
+        else:
+            retain_payloads.append(p)
     delivered = 0
     retry: list = []
-    for start in range(0, len(payloads), _BATCH_MAX):
-        chunk = payloads[start:start + _BATCH_MAX]
+    for payload in digest_payloads:
+        # marker stripped at POST time so the server never sees it; the
+        # retry copy KEEPS the marker so the next flush re-routes correctly.
+        body = {k: v for k, v in payload.items() if k != _SPOOL_MARKER}
+        result, _captured = _post_digest(body, label="spool_flush")
+        if result == "ok":
+            delivered += 1
+        elif result == "fail":
+            retry.append(payload)  # transport/5xx: re-spool for next flush
+        # 'rejected' (422): terminal drop, same contract as the fresh path.
+    for start in range(0, len(retain_payloads), _BATCH_MAX):
+        chunk = retain_payloads[start:start + _BATCH_MAX]
         statuses = _post_retain_batch(chunk)
         if isinstance(statuses, dict) and statuses.get("__batch_rejected__"):
             code = statuses.get("code")
@@ -465,6 +529,55 @@ def digest(text: str, namespace: Optional[str] = None) -> bool:
         return False
     _spool_append(payload)
     print("ark: digest spooled (will retry on next success)")
+    return False
+
+
+def session_end(text: str, namespace: str | None = None, turns: int = 20) -> bool:
+    """Phase 4: session-end auto-capture -- post the bounded transcript tail
+    to POST /api/digest; the server extracts claims (WP-A owns that side).
+
+    Transcript bounding is a DELIBERATELY SIMPLE line-based choice: keep the
+    LAST `turns` lines of the input (no transcript-format parsing; the server
+    still truncates to its own budget). turns <= 0 falls back to 20.
+    Namespace follows the existing resolution convention (_resolve_namespace,
+    same as remember()/digest()). hook.py has no agent auto-detection, so
+    agent is sent as explicit null, mirroring mcp.py's null passthrough.
+    Reuses the retain spool machinery -- no new transport: transport/5xx
+    spools the payload with an '_endpoint' marker so _spool_flush routes it
+    back to /api/digest; 422 is terminal (never spooled). Never raises;
+    prints exactly one outcome line to stdout (digest-mode style).
+    """
+    if not text or not text.strip():
+        print("ark: session-end empty -- nothing stored")
+        return False
+    if turns <= 0:
+        turns = 20
+    lines = text.splitlines()
+    bounded = "\n".join(lines[-turns:]).strip()
+    if not bounded:
+        print("ark: session-end empty -- nothing stored")
+        return False
+    payload = {
+        "namespace": namespace or _resolve_namespace(),
+        "agent": None,  # no agent resolution exists in hook.py; mcp.py sends null
+        "transcript": bounded,
+        "harness": "opencode",
+    }
+    result, captured = _post_digest(payload)
+    if result == "ok":
+        _spool_flush()
+        if isinstance(captured, int) and not isinstance(captured, bool):
+            print(f"ark: session-end captured {captured} claim(s)")
+        else:
+            print("ark: session-end captured (count unknown)")
+        return True
+    if result == "rejected":
+        # 422 never_persist: terminal, never spool -- same contract as
+        # remember()/digest(); must not claim a pending retry.
+        print("ark: session-end rejected (server 422) -- dropped")
+        return False
+    _spool_append({**payload, _SPOOL_MARKER: "/api/digest"})
+    print("ark: session-end spooled (will retry on next success)")
     return False
 
 
@@ -816,7 +929,34 @@ def main():
                    help="retain content via REST; spools to ~/.ark/spool.jsonl on failure")
     p.add_argument("--digest", default=None, metavar="TEXT",
                    help="WP-J1: retain task-completion summary (kind=digest, tier=working, TTL=ARK_DIGEST_TTL)")
+    p.add_argument("--session-end", nargs="?", const=True, default=False, metavar="FILE",
+                   help="Phase 4: session-end auto-capture; FILE is the transcript "
+                        "(stdin when FILE omitted); posts last --session-turns lines to /api/digest")
+    p.add_argument("--session-turns", type=int, default=20,
+                   help="max transcript lines to send with --session-end (<=0 falls back to 20)")
     args = p.parse_args()
+
+    if args.session_end:
+        # session_end() prints its own differentiated outcome line
+        # (captured / spooled / rejected / empty -- digest-mode style);
+        # main() must not add a blanket message. Unreadable file == empty
+        # input: degrade-open to the 'empty' outcome, never raises.
+        src = args.session_end
+        if src is True:
+            try:
+                text = sys.stdin.read()
+            except Exception:
+                text = ""
+        else:
+            try:
+                with open(src, "r", encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                text = ""
+        session_end(text, namespace=args.namespace, turns=args.session_turns)
+        for reason in _degraded:
+            print(f"ark: degraded ({reason})")
+        return
 
     if args.digest is not None:
         # digest() prints its own differentiated outcome line (retained /

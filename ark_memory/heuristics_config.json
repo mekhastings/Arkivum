@@ -25,5 +25,13 @@
         "cluster_min_sim": 0.80,
         "cluster_min_size": 3,
         "defer_backoff_nights": 7
+    },
+    "session_capture": {
+        "max_claims": 5,
+        "ttl_days": 7,
+        "session_turns": 20
+    },
+    "low_value_purge": {
+        "days": 90
     }
 }

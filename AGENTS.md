@@ -55,6 +55,14 @@ export ARK_MEMORY_URL=http://127.0.0.1:8765
 python -m ark_memory.hook --prompt "$USER_PROMPT"
 ```
 
+**Session-end capture (Codex/claude stop-hook, documentation-only):** on session stop, hand the recent transcript to the same digest path the opencode plugin uses (`plugins/ark-recall-hook` fires it automatically via the `experimental.idle` hook), so external harnesses get identical server behavior:
+
+```bash
+python -m ark_memory.hook --session-end <transcript-file>   # or: cat transcript | python -m ark_memory.hook --session-end
+```
+
+Transcript = last N turns (N from `--session-turns`, default 20). Fail-open: never raises, never blocks the harness. `ARK_SESSION_CAPTURE=false` disables the plugin-side auto-capture.
+
 ## Why shared?
 
 - Single writer `systemd ark-memory.service` on the memory server, many readers via `WAL` `synchronous=NORMAL`.
