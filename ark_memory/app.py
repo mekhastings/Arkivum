@@ -86,9 +86,11 @@ _MAINT_INTERVAL = 900.0     # drain + vec resync + dedup scan every 15 min
 # WP-B1: local-first embedding routing (in-process fastembed, nomic-1.5-Q).
 # ARK_EMBED_MODE: auto = local try then remote fallback; local = local only
 # (fail -> None, remote never touched); remote = skip local entirely (legacy
-# behavior). Default "remote" = hybrid default OFF until promotion gates pass
-# (deliberate deviation from plan v4's "auto" PROPOSAL; recorded in build log).
-MODE = os.getenv("ARK_EMBED_MODE", "remote")
+# behavior). Remediation Phase 2: default flipped "remote" -> "local" so the
+# ANN leg is live in the default serving path (hybrid eval passed:
+# recall@5 0.983 vs 0.183 BM25-only). A local load failure still degrades to
+# BM25-only via the existing warning path -- never a hard failure.
+MODE = os.getenv("ARK_EMBED_MODE", "local")
 LOCAL_TIMEOUT_S = float(os.environ.get("ARK_LOCAL_TIMEOUT_S", "10.0"))
 _LOCAL_SEM = asyncio.Semaphore(1)  # serialize ONNX inference (Arc/CPU-safe)
 
@@ -101,6 +103,11 @@ _LOCAL_SEM = asyncio.Semaphore(1)  # serialize ONNX inference (Arc/CPU-safe)
 # auto-apply).
 _MERGE_SIM_THRESHOLD = 0.97   # validated on the 200-row sample corpus (plan Phase 4)
 _MERGE_SCAN_K = 4             # ANN neighbors examined per row (self + 3)
+
+# Remediation Phase 2: write-time near-dupe probe in _retain_one. Values come
+# from heuristics_config.json (dedup_near_threshold / dedup_link_threshold)
+# via the guarded loader below; shipped defaults 0.92 / 0.85.
+_NEAR_DUP_K = 10              # ANN candidates examined per retain (plan-pinned)
 
 # Phase 4: contradiction detection extends the near-dup scan with an inverted
 # band: same namespace, cosine HIGH (>= floor but below the dup threshold)
@@ -164,6 +171,27 @@ def _load_tier_multipliers() -> dict:
 
 
 _TIER_MULTIPLIERS = _load_tier_multipliers()
+
+
+def _load_dedup_thresholds() -> tuple:
+    """Remediation Phase 2: write-time near-dupe thresholds from
+    heuristics_config.json. Returns (near_threshold, link_threshold);
+    any missing/unreadable/malformed/out-of-order value falls back to the
+    shipped defaults (0.92, 0.85) so retain never depends on config hygiene
+    (same guarded-load pattern as _load_decay_rate)."""
+    defaults = (0.92, 0.85)
+    try:
+        cfg = json.loads(Path(__file__).with_name("heuristics_config.json").read_text(encoding="utf-8"))
+        near = float(cfg.get("dedup_near_threshold", defaults[0]))
+        link = float(cfg.get("dedup_link_threshold", defaults[1]))
+        if 0.0 < link <= near <= 1.0 and math.isfinite(near) and math.isfinite(link):
+            return (near, link)
+        return defaults
+    except Exception:
+        return defaults
+
+
+_DEDUP_NEAR, _DEDUP_LINK = _load_dedup_thresholds()
 
 _embed_state = {"failures": 0, "open_until": 0.0}
 _embed_client = None
@@ -355,8 +383,19 @@ async def _vec_ext_load(db) -> bool:
     connection that touches the vec0 table needs its own load_extension call
     (both are coroutines in aiosqlite -- they run on the worker thread); the
     module-level tri-state only suppresses repeated warnings after a definitive
-    failure."""
+    failure.
+
+    Per-connection marker: a connection that already loaded successfully is
+    NEVER reloaded. Re-loading vec0 on the same connection failed in testing
+    (2026-12-14: batch retain item 2 died with "error during initialization"
+    after item 1's successful load + vtable create + embed; a fresh
+    connection loaded fine mid-failure, so the failure is bound to the
+    already-loaded conn). Reload serves no purpose -- the module registration
+    is per connection -- so the marker is strictly better even where a reload
+    happened to work."""
     global _vec_state
+    if getattr(db, "_ark_vec_loaded", False):
+        return True
     if _vec_state == "unavailable":
         return False
     try:
@@ -365,6 +404,7 @@ async def _vec_ext_load(db) -> bool:
         await db.enable_load_extension(True)
         await db.load_extension(sqlite_vec.loadable_path())
         _vec_state = "ok"
+        db._ark_vec_loaded = True  # aiosqlite.Connection is a plain py object
         return True
     except Exception as exc:
         _vec_state = "unavailable"
@@ -557,6 +597,63 @@ async def _ann_search(db, qvec: list, k: int) -> list:
     )
     by_rowid = {r[0]: r[1] for r in await cur.fetchall()}
     return [by_rowid[rid] for rid in rowids if rid in by_rowid]
+
+
+async def _near_dup_match(db, qvec: list, namespace: str) -> Optional[tuple]:
+    """Remediation Phase 2: write-time near-dupe probe for _retain_one.
+
+    Narrows via sqlite-vec KNN (top-_NEAR_DUP_K), then filters to the same
+    namespace and to LIVE rows (not superseded, not tombstoned) and reranks
+    by exact cosine from the memories.vec BLOBs -- same contract as
+    _ann_search/_dedup_scan. KNN is namespace-blind (vec0 carries no
+    metadata), so heavy foreign-namespace density can shrink the candidate
+    set; that degrades to "no near-dupe found", never to a wrong merge.
+
+    Returns (id, tier, sim) of the best candidate at or above the LINK
+    threshold, or None when nothing qualifies OR the ANN leg is unavailable
+    (gate closed, extension failed, no candidates) -- callers degrade open.
+    """
+    if not _EMBED_GATE_OK:
+        return None
+    if not await _ensure_vec_table(db):
+        return None
+    try:
+        cur = await db.execute(
+            f"SELECT memory_rowid FROM {_VEC_TABLE} "
+            f"WHERE embedding MATCH ? ORDER BY distance LIMIT ?",
+            (_vec_to_blob(_normalize(qvec)), _NEAR_DUP_K),
+        )
+        rowids = [r[0] for r in await cur.fetchall()]
+    except Exception as exc:
+        logging.warning("near-dupe KNN failed (%s); skipping probe", exc)
+        return None
+    if not rowids:
+        return None
+    cur_cols = await db.execute("PRAGMA table_info(memories)")
+    mem_cols = [r[1] for r in await cur_cols.fetchall()]
+    del_col = " AND deleted_at IS NULL" if "deleted_at" in mem_cols else ""
+    best = None  # (sim, id, tier)
+    ph = ",".join("?" for _ in rowids)
+    cur = await db.execute(
+        f"SELECT rowid, id, tier, vec, namespace, superseded_by FROM memories "
+        f"WHERE rowid IN ({ph}){del_col}",
+        rowids,
+    )
+    for r in await cur.fetchall():
+        # r is positional here: the caller's connection may lack row_factory
+        # (same lesson as _sync_vec_table). Cols: rowid, id, tier, vec,
+        # namespace, superseded_by.
+        if r[4] != namespace or r[5] is not None or r[3] is None:
+            continue
+        vec = _blob_to_vec(r[3])
+        if len(vec) != _EMBED_DIM:
+            continue
+        sim = _cosine(_normalize(qvec), vec)
+        if sim >= _DEDUP_LINK and (best is None or sim > best[0]):
+            best = (sim, r[1], r[2])
+    if best is None:
+        return None
+    return (best[1], best[2], best[0])
 
 
 async def _backfill_sleep(s: float):
@@ -1229,9 +1326,11 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
     if redacted:
         logging.info("retain: scrimed secrets %s namespace=%s", ",".join(redacted_types), req.namespace)
 
-    # Frequency is not tracked yet (Phase 4 wires real cross-context frequency),
-    # so the identify_content_type learned branch (importance>0.8 AND
-    # frequency>=3) is currently dead; frequency=1 keeps it that way on purpose.
+    # Remediation Phase 2: frequency is LIVE. A fresh row starts at 1 (first
+    # occurrence); the write-time near-dupe probe below increments an existing
+    # row's frequency on every sim >= dedup_near_threshold re-retain, so
+    # identify_content_type's learned branch (importance>0.8 AND frequency>=3)
+    # is reachable in normal operation.
     frequency = 1
 
     # F3/D5 (Option C): hybrid tier policy.
@@ -1297,6 +1396,37 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
                 "requested_tier": tier_requested,
                 "tier_adjusted": bool(tier_requested and tier_requested != dup["tier"]),
             }
+    # Remediation Phase 2: write-time near-dupe probe (exact sha256 dedup
+    # above fires FIRST, so identical content keeps the legacy response with
+    # no "near" key). Embeds the scrirmed content via the passage leg;
+    # degrade-open on every failure -- embed error, breaker open, gate closed,
+    # no vec table: the probe is skipped and the insert proceeds as before.
+    # Never reject-on-embed-error.
+    near_hit = None
+    if _EMBED_GATE_OK and content:
+        try:
+            qvecs = await embed_texts([content], leg="passage")
+        except Exception:
+            qvecs = None
+        if qvecs:
+            near_hit = await _near_dup_match(db, qvecs[0], req.namespace)
+    if near_hit is not None and near_hit[2] >= _DEDUP_NEAR:
+        old_id, old_tier, sim = near_hit
+        logging.info(
+            "retain: near-dupe sim=%.4f -> folding into %s namespace=%s",
+            sim, old_id, req.namespace,
+        )
+        await db.execute(
+            "UPDATE memories SET frequency = frequency + 1, updated_at = ?, "
+            "importance = MAX(importance, ?) WHERE id = ?",
+            (now_ts(), importance, old_id),
+        )
+        return 200, {
+            "status": "duplicate", "id": old_id, "duplicate": True, "near": True,
+            "tier": old_tier, "redacted": redacted,
+            "requested_tier": tier_requested,
+            "tier_adjusted": bool(tier_requested and tier_requested != old_tier),
+        }
     # Phase 2 provenance-lite: client-declared harness label, verbatim.
     if "harness" in mem_cols and req.harness is not None:
         cols += ",harness"
@@ -1316,6 +1446,32 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
     cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ann_index_pending'")
     if await cur_t.fetchone():
         await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))
+    # Remediation Phase 2: advisory link band (dedup_link_threshold <= sim <
+    # dedup_near_threshold). The fresh row inserted above stands; one advisory
+    # merge_suggestion records the pair for the nightly auto-merge worker to
+    # judge (merge_apply applies kind='dup' at >= auto_merge_min_sim only).
+    # Guarded + degrade-open: a suggestion-write failure never fails the retain.
+    if near_hit is not None and near_hit[2] < _DEDUP_NEAR:
+        try:
+            if await _table_exists(db, "merge_suggestions"):
+                cur_s = await db.execute("PRAGMA table_info(merge_suggestions)")
+                sugg_cols = [r[1] for r in await cur_s.fetchall()]
+                if "kind" in sugg_cols:
+                    await db.execute(
+                        "INSERT OR IGNORE INTO merge_suggestions"
+                        "(old_id, new_id, namespace, similarity, kind, created_at) "
+                        "VALUES (?, ?, ?, ?, 'dup', ?)",
+                        (near_hit[0], mid, req.namespace, near_hit[2], ts),
+                    )
+                else:
+                    await db.execute(
+                        "INSERT OR IGNORE INTO merge_suggestions"
+                        "(old_id, new_id, namespace, similarity, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (near_hit[0], mid, req.namespace, near_hit[2], ts),
+                    )
+        except Exception:
+            logging.warning("near-dupe suggestion write failed; fresh insert stands")
     # additive "tier"/"redacted": stored tier and whether secrets were scrirmed
     # (legacy {id, duplicate} shape preserved by the single endpoint below).
     # WP1: additive requested_tier/tier_adjusted -- lets a client tell whether

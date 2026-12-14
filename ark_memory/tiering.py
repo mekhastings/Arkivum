@@ -10,6 +10,12 @@ def identify_content_type(importance: float, kind: str, frequency: int) -> str:
     """
     Identifies the tier for a piece of content based on importance, 
     kind, and cross-context frequency.
+
+    Note (remediation Phase 2): `frequency` is now live -- the retain
+    write-path increments an existing row's frequency on every near-dupe
+    re-retain (app._retain_one near-dupe probe), so the learned branch
+    below (importance > 0.8 AND frequency >= 3) is reachable in normal
+    operation. No logic change here; this note documents the wiring.
     """
     # Core/Procedural are usually explicit
     if kind in ['core', 'procedural']:

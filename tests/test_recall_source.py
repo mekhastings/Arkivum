@@ -64,7 +64,12 @@ async def _insert_memory(
 def _patch_embed(monkeypatch, handler):
     """test_embed_client.py:17-20 pattern: swap _embed_client for a
     MockTransport-backed AsyncClient and reset the _embed_state breaker dict,
-    so no test can hit the real embedder network or trip the breaker cold."""
+    so no test can hit the real embedder network or trip the breaker cold.
+    Also pin MODE="remote": Phase 2 flipped the default to "local", where
+    the local fastembed leg would succeed before this stub fires. Every test
+    using this helper exercises the REMOTE embedder path -- including the
+    embedder-DOWN case, whose intent is the remote handler erroring."""
+    monkeypatch.setattr(app_mod, "MODE", "remote")
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(app_mod, "_embed_client", client)
     monkeypatch.setattr(app_mod, "_embed_state", {"failures": 0, "open_until": 0.0})

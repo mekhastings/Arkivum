@@ -11,6 +11,8 @@
     },
     "decay_rate": 0.95,
     "auto_merge_min_sim": 0.92,
+    "dedup_near_threshold": 0.92,
+    "dedup_link_threshold": 0.85,
     "recall_tier_multipliers": {
         "core": 1.5,
         "procedural": 1.5,

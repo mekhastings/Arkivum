@@ -14,6 +14,17 @@ import pytest
 from ark_memory import app as app_mod
 
 
+@pytest.fixture(autouse=True)
+def _remote_mode(monkeypatch):
+    """Every test in this file pins the REMOTE httpx leg through
+    MockTransport. Phase 2 flipped the ARK_EMBED_MODE default to "local",
+    where the local fastembed leg succeeds first and the MockTransport
+    handler never fires; pinning MODE="remote" keeps the tested contract
+    (URL, request shape, index ordering, None-on-failure) on the remote
+    path -- no real network, no ONNX."""
+    monkeypatch.setattr(app_mod, "MODE", "remote")
+
+
 def _patch(monkeypatch, handler):
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(app_mod, "_embed_client", client)

@@ -20,11 +20,22 @@ Environment=ARK_SCRATCH=/opt/ark-memory/scratch
 # stays open, backward compatible). Plan v4.1 Phase 0 item 3: clients must
 # carry the key BEFORE this file is provisioned and the service restarted.
 EnvironmentFile=-/etc/ark-memory/ark-memory.env
+# Remediation Phase 2: embeddings default to local hybrid (ARK_EMBED_MODE
+# default flipped remote -> local in app.py). Explicit pin example (also the
+# rollback knob: set ARK_EMBED_MODE=remote for BM25-only legacy behavior):
+# Environment=ARK_EMBED_MODE=local
+# Phase 3 placeholders (consolidation worker LLM; empty = degraded no-LLM
+# mode, the tested default -- consolidate.py skips synthesis, never fails):
+# Environment=ARK_LLM_URL=
+# Environment=ARK_LLM_MODEL=
 ExecStartPre=/bin/sh -c 'mkdir -p /opt/ark-memory/scratch /var/backups/ark-memory && mountpoint -q /opt/ark-memory/scratch || mount -o size=512M -t tmpfs tmpfs /opt/ark-memory/scratch || true'
 ExecStart=/opt/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
 Restart=on-failure
 RestartSec=5
-MemoryMax=600M
+# Remediation Phase 2: raised 600M -> 1G for in-process fastembed (measured
+# peak 417MB; ~2.4x headroom). Escape hatch if the box ever gets tight: run
+# embeddings as a separate supervised service instead of raising further.
+MemoryMax=1G
 CPUQuota=35%
 IOWeight=10
 Nice=10
