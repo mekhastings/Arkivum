@@ -170,6 +170,23 @@ def main() -> int:
             f"nightly_maintenance: purged={purged} ttl-expired rows, "
             f"fts rebuilt, wal checkpointed in {time.time() - t0:.2f}s"
         )
+        # Remediation Phase 1: apply merge suggestions at/above
+        # auto_merge_min_sim (tombstone-with-reason + weekly merged-away
+        # audit under $ARK_BACKUP_DIR). merge_apply opens its own
+        # busy_timeout-guarded connection (our write txn is committed above).
+        # Same defensiveness as the harness-drift probe: never kills the run.
+        try:
+            from ark_memory import merge_apply
+
+            summary = merge_apply.run(db_path=DB_PATH)
+            print(
+                f"auto-merge: applied={summary['applied']} skipped={summary['skipped']} "
+                f"pending={summary['pending_total']} audit={summary.get('audit_path') or 'none'}"
+            )
+        except Exception as exc:  # noqa: BLE001 -- same defensiveness as the
+            # harness-drift probe below: a broken auto-merge step must never
+            # kill the nightly run.
+            print(f"auto-merge: error: {exc}")
         if candidates:
             print(f"archive sweep: {len(candidates)} candidate(s) below effective importance {ARCHIVE_EFF_THRESHOLD} "
                   f"(advisory -- archive via tombstone, never hard delete):")

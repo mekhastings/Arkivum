@@ -133,12 +133,35 @@ def _migrate_v6(cur):
             raise RuntimeError(f"Migration verification failed -- memories.{col} missing")
 
 
+def _migrate_v7(cur):
+    """user_version 6 -> 7: remediation Phase 1 -- applied merge tracking.
+
+    Additive only: memories.deleted_reason (why a row was tombstoned; set by
+    merge_apply auto-merges as 'auto-merged sim=<s> into=<id>', NULL for
+    manual deletes) and merge_suggestions.applied_at/applied_by (which
+    suggestions the auto-merge worker consumed). No data movement; pre-v7
+    callers ignore the columns and merge_apply guards on their absence.
+    """
+    _guarded_add_column(cur, "memories", "deleted_reason", "TEXT")
+    _guarded_add_column(cur, "merge_suggestions", "applied_at", "REAL")
+    _guarded_add_column(cur, "merge_suggestions", "applied_by", "TEXT")
+    # Verify before bumping version.
+    mem_cols = [row[1] for row in cur.execute("PRAGMA table_info(memories)").fetchall()]
+    if "deleted_reason" not in mem_cols:
+        raise RuntimeError("Migration verification failed -- memories.deleted_reason missing")
+    sugg_cols = [row[1] for row in cur.execute("PRAGMA table_info(merge_suggestions)").fetchall()]
+    for col in ("applied_at", "applied_by"):
+        if col not in sugg_cols:
+            raise RuntimeError(f"Migration verification failed -- merge_suggestions.{col} missing")
+
+
 _MIGRATIONS = {
     2: _migrate_v2,
     3: _migrate_v3,
     4: _migrate_v4,
     5: _migrate_v5,
     6: _migrate_v6,
+    7: _migrate_v7,
 }
 
 

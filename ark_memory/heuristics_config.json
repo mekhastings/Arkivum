@@ -10,6 +10,7 @@
         "importance": 2.0
     },
     "decay_rate": 0.95,
+    "auto_merge_min_sim": 0.92,
     "recall_tier_multipliers": {
         "core": 1.5,
         "procedural": 1.5,

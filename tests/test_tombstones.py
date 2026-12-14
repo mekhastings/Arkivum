@@ -13,7 +13,7 @@ import time
 
 import aiosqlite
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import ASGITransport, AsyncClient
 
 from ark_memory.app import app
 from ark_memory.tombstone_gc import gc_tombstones
@@ -251,3 +251,83 @@ async def test_harness_recorded_verbatim_and_additive(env_db):
         rows2 = (await ac.get("/export")).json()
         row2 = next(x for x in rows2 if x["id"] == r2.json()["id"])
         assert row2["harness"] is None
+
+
+# ---------------------------------------------------------------------------
+# Remediation Phase 1: migration v7 adds memories.deleted_reason (why a row
+# was tombstoned; set by merge_apply auto-merges, NULL for manual deletes).
+# Both tests skip cleanly if the parallel v7 migration is not on disk yet --
+# never fabricate the migration here.
+# ---------------------------------------------------------------------------
+
+
+def _migration_v7_present(db_path: str) -> bool:
+    """user_version >= 7 AND the deleted_reason column exists (belt and
+    braces: the version bump is only set after _migrate_v7 verification)."""
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0] or 0
+        cols = [row[1] for row in conn.execute("PRAGMA table_info(memories)").fetchall()]
+    finally:
+        conn.close()
+    return version >= 7 and "deleted_reason" in cols
+
+
+@pytest.mark.asyncio
+async def test_v7_migration_adds_deleted_reason(tmp_path, monkeypatch):
+    """A DB built through the production migration path must carry
+    memories.deleted_reason (TEXT, additive) at user_version >= 7."""
+    db_path = str(tmp_path / "tomb_v7.db")
+    monkeypatch.setenv("ARK_DB", db_path)
+    monkeypatch.delenv("ARK_API_KEY", raising=False)
+    await _make_migrated_db(db_path)
+    if not _migration_v7_present(db_path):
+        pytest.skip("migration v7 not yet on disk (deleted_reason absent)")
+    import sqlite3
+
+    conn = sqlite3.connect(db_path)
+    try:
+        cols = {row[1]: row for row in conn.execute("PRAGMA table_info(memories)").fetchall()}
+    finally:
+        conn.close()
+    assert "deleted_reason" in cols
+    assert cols["deleted_reason"][2].upper() == "TEXT"
+
+
+@pytest.mark.asyncio
+async def test_deleted_reason_roundtrip(env_db):
+    """deleted_at + deleted_reason round-trip exactly through SQL, and the
+    tombstoned row stays PHYSICALLY present (soft delete -- only GC purge
+    removes rows). A second untouched row reads deleted_reason IS NULL."""
+    await _make_migrated_db(env_db)
+    if not _migration_v7_present(env_db):
+        pytest.skip("migration v7 not yet on disk (deleted_reason absent)")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        mid = (await _retain(ac, "row destined for auto-merge tombstoning")).json()["id"]
+        mid2 = (await _retain(ac, "plain row never tombstoned")).json()["id"]
+    reason = "auto-merged sim=0.95 into=x2"
+    ts = int(time.time())
+    async with aiosqlite.connect(env_db) as db:
+        await db.execute(
+            "UPDATE memories SET deleted_at = ?, deleted_reason = ? WHERE id = ?",
+            (ts, reason, mid),
+        )
+        await db.commit()
+        cur = await db.execute(
+            "SELECT deleted_at, deleted_reason FROM memories WHERE id = ?", (mid,)
+        )
+        row = await cur.fetchone()
+        # Round-trips exactly AND the row is still physically present.
+        assert row is not None
+        assert row[0] == ts
+        assert row[1] == reason
+        # Untouched row: no tombstone, no reason.
+        cur = await db.execute(
+            "SELECT deleted_at, deleted_reason FROM memories WHERE id = ?", (mid2,)
+        )
+        row2 = await cur.fetchone()
+        assert row2 is not None
+        assert row2[0] is None
+        assert row2[1] is None

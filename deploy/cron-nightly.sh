@@ -34,4 +34,8 @@ sqlite3 "$INSTALL_DIR/memory.db" "DELETE FROM memories WHERE ttl_seconds IS NOT 
 # tests in tests/test_tombstones.py). FTS delete trigger fires per row; vec0
 # orphans heal on the next server-side resync.
 ionice -c3 nice -n19 python3 -m ark_memory.tombstone_gc "$INSTALL_DIR/memory.db" || true
+# Remediation Phase 1: apply merge suggestions >= auto_merge_min_sim (0.92) --
+# tombstone-with-reason + weekly merged-away audit under $BACKUP_DIR. Stdlib
+# module, same pattern as tombstone_gc; || true so it can never kill the run.
+ionice -c3 nice -n19 python3 -m ark_memory.merge_apply "$INSTALL_DIR/memory.db" || true
 sqlite3 "$INSTALL_DIR/memory.db" "PRAGMA fts5_optimize(memories_fts);" || true
