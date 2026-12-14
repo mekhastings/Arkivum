@@ -195,10 +195,8 @@ def create_mcp_server() -> "MCPServer":
                 vals.append(h)
             placeholders = ",".join("?" for _ in vals)
             await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
-            import re as _re
-            for m in _re.findall(r"@(\w+)", content):
-                eid = f"{namespace}:{m.lower()}"
-                await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id) VALUES (?,?,?,?,?)", (eid, m, "mention", namespace, mid))
+            # Phase 5 excision: regex @mention extraction removed; entities/links
+            # tables retained for graph reads (serves historical rows only).
             cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ann_index_pending'")
             if await cur_t.fetchone():
                 await db.execute("INSERT OR IGNORE INTO ann_index_pending(id, created_at) VALUES (?,?)", (mid, ts))

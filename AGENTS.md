@@ -75,10 +75,20 @@ Transcript = last N turns (N from `--session-turns`, default 20). Fail-open: nev
 |---|---|---|
 | `ARK_MEMORY_URL` | `http://127.0.0.1:8765` | Memory server base URL for hook/MCP/REST clients; set to the server's URL when remote. |
 | `ARK_EMBEDDING_URL` | server-side default (BM25-only if unset) | OpenAI-protocol `/v1/embeddings` endpoint for vector recall. |
-| `ARK_EMBED_MODE` | `remote` | Server-side embedding mode: `remote` / `auto` / `local` — see "Local hybrid embedding" below. |
+| `ARK_EMBED_MODE` | `local` (flipped from `remote` in remediation Phase 2, `ark_memory/app.py:102`) | Server-side embedding mode: `remote` / `auto` / `local` — see "Local hybrid embedding" below. |
 | `ARK_DB` | `./memory.db` | Direct SQLite path (server-side; same-box/tests only). |
 | `ARK_DATA_DIR` | server deployment dir | Server data directory holding `memory.db`, scratch, venv. |
 | `ARK_API_KEY` | empty (open mode) | `X-API-Key` / `Authorization: Bearer` secret; required when the server enforces keys. |
+| `ARK_LLM_URL` | `http://127.0.0.1:8080` | Base URL of the OpenAI-protocol chat endpoint used by consolidation synthesis and digest extraction (`ark_memory/llm_client.py`; degrades open — never raises). |
+| `ARK_LLM_MODEL` | `qwen4-35b-a3b` | Model name sent in LLM chat-completion payloads. |
+| `ARK_LLM_TIMEOUT_S` | `30.0` | LLM request timeout seconds; invalid/non-positive values fall back to the default. |
+| `ARK_CONSOLIDATE_ENABLED` | `true` | Kill switch for the nightly consolidation worker (`ark_memory/consolidate.py` + its `deploy/cron-nightly.sh` line): `false` = no-op, no code revert needed. |
+| `ARK_CONSOLIDATE_STATE` | `<db_dir>/consolidate_state.json` | JSON deferral/backoff state file for consolidation; corrupt state degrades open. |
+| `ARK_SPOOL_PATH` | `~/.ark/spool.jsonl` | Client-side spool (retry queue) file override (`ark_memory/hook.py`). |
+| `ARK_DIGEST_TTL` | `604800` (7 days) | Client-side TTL seconds for `--digest` / `--session-end` retained claims (`ark_memory/hook.py`). |
+| `ARK_SESSION_CAPTURE` | unset (capture enabled) | `false` disables the opencode plugin's automatic session-end capture (`plugins/ark-recall-hook`). |
+
+> **MemoryMax note:** `deploy/ark-memory.service` sets `MemoryMax=1G` (line 45), raised from 600M because local hybrid embedding measured a 417MB peak RSS (`docs/ranking-eval-phase7-local.log`) and the server needs headroom on top; the documented escape hatch if the box gets tight is running embeddings as a separate supervised service rather than raising further.
 
 ```bash
 # client example
@@ -89,22 +99,22 @@ export ARK_DATA_DIR=<server data dir>
 export ARK_EMBEDDING_URL=http://127.0.0.1:8080/v1/embeddings
 ```
 
-## Local hybrid embedding (opt-in)
+## Local hybrid embedding
 
-The server can embed with a **local in-process model** for the ANN leg of recall. **Opt-in** — the code default stays `ARK_EMBED_MODE=remote` (legacy HTTP embedder).
+The server embeds with a **local in-process model** for the ANN leg of recall. Remediation Phase 2 flipped the code default to `ARK_EMBED_MODE=local` (`ark_memory/app.py:102`); `remote` remains the legacy HTTP embedder and the rollback knob.
 
-- `ARK_EMBED_MODE`: `remote` (default) | `auto` (local fastembed first, remote fallback on failure/timeout) | `local` (local only).
+- `ARK_EMBED_MODE`: `local` (default; in-process fastembed only) | `auto` (local fastembed first, remote fallback on failure/timeout) | `remote` (legacy HTTP embedder).
 - Model pin `nomic-ai/nomic-embed-text-v1.5-Q` (768-dim, int8 quantized, CPU onnxruntime); override `ARK_EMBED_LOCAL_MODEL`. Tunables: `ARK_LOCAL_TIMEOUT_S` (10.0), `ARK_BACKFILL_CHUNK` (500), `ARK_BACKFILL_SLEEP_S` (0.2), `ARK_REINDEX_WALL_S` (3600). Deps: `fastembed==0.9.1` + `onnxruntime` (pyproject pins; the `<1.33` ceiling is a cp314 deviation).
 - Measured (`docs/ranking-eval-phase7-local.log`, phase 7, seed 42, N=60): hybrid recall@5 **0.983** vs BM25-only **0.183** (delta +0.80), peak RSS 417MB, offline re-run proven; one known hard-case miss documented in the log. Eval: `python scripts/eval_recall.py --k 5 --n 60 --seed 42`.
 
 **Version gate:** the active embedding identity lives in the `embed_meta` table; a model/dim mismatch at boot disables ANN (BM25-only serving, warning `embed model/dim mismatch — ANN disabled until reindex`) and never auto-drops. Recovery: stop the service, `python scripts/reindex_vectors.py --dry-run` then `--yes` (exit 0/2/1; a re-run converges, not resumes; pending merge_suggestions are dismissed). Details: `docs/record_schema.md`, "Embed model pin" section.
 
-**Caveats:** the local leg is serialized (semaphore 1; OMP/ORT threads capped at 2) — plan QPS before enabling on shared boxes; the timeout does NOT cancel the underlying thread (bounded drain is a known limitation); same-dim model swaps still require an operator reindex (the resync check is count-only); do not enable `auto` on the memory server without checking `MemoryMax` headroom (current 600M cap vs 417MB measured peak is tight — a unit `MemoryMax` review is a separate open gate). Default-on promotion remains gated on open promotion blockers (ROC retune, bounded drain, OOM policy, QPS/SLO validation) even though the eval passed — hybrid stays opt-in in this release.
+**Caveats:** the local leg is serialized (semaphore 1; OMP/ORT threads capped at 2) — plan QPS before enabling on shared boxes; the timeout does NOT cancel the underlying thread (bounded drain is a known limitation); same-dim model swaps still require an operator reindex (the resync check is count-only); do not enable `auto` on the memory server without checking `MemoryMax` headroom (the unit sets `MemoryMax=1G` vs the 417MB measured local-embed peak — `deploy/ark-memory.service:42-45`). Default-on promotion remains gated on open promotion blockers (ROC retune, bounded drain, OOM policy, QPS/SLO validation) even though the eval passed — hybrid stays opt-in in this release.
 
 ## Tools
 
 - REST: `http://127.0.0.1:8765/api/recall?q=&namespace=&limit=20`, `/api/retain`, `/api/graph/ego`, `/healthz`, `/mcp`
-- MCP: `remember`, `recall`, `graph_ego`, `reflect`, `status`, `boot` (see `ark_memory/mcp.py`)
+- MCP: `remember`, `recall`, `graph_ego`, `reflect` (deprecated — returns a marker, no queue writes; nightly consolidation replaces it), `status`, `boot` (see `ark_memory/mcp.py`)
 
 
 ## Automatic recall plugin

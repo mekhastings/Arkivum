@@ -20,7 +20,6 @@
         "episodic": 1.0,
         "working": 0.8
     },
-    "audit_log_path": "migration_audit.log",
     "consolidate": {
         "cluster_min_sim": 0.80,
         "cluster_min_size": 3,

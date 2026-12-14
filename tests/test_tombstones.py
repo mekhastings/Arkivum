@@ -49,6 +49,16 @@ async def test_tombstoned_memory_hidden_from_every_surface(env_db):
         r = await _retain(ac, "sensitive deploy token rotation plan for @alice ops")
         assert r.status_code == 201
         mid = r.json()["id"]
+        # Phase 5: retain no longer extracts @mentions into entities; seed the
+        # entity row directly (as test_graph_unit does) so the graph/ego
+        # tombstone filter below stays exercised.
+        async with aiosqlite.connect(env_db) as db:
+            await db.execute(
+                "INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id)"
+                " VALUES (?,?,?,?,?)",
+                ("world:alice", "alice", "mention", "world", mid),
+            )
+            await db.commit()
 
         # Visible on every surface before the tombstone.
         assert mid in (await ac.get("/api/recall", params={"q": "sensitive deploy"})).text
