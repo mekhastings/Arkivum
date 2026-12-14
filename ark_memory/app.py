@@ -24,6 +24,7 @@ from .util import content_hash
 from .redaction import scrim_content
 from ark_memory.tiering import identify_content_type, get_tier_transition
 from ark_memory import embed_local  # WP-B1: safe at module level — embed_local lazy-loads fastembed inside _get_model
+from ark_memory import merge_ops  # remediation Phase 1: merge validation shared with the cron auto-merge worker
 
 # --- sanitization for FTS5 ---
 _FTS_SANITIZE = re.compile(r"[^a-zA-Z0-9_\-]+")
@@ -93,8 +94,11 @@ _LOCAL_SEM = asyncio.Semaphore(1)  # serialize ONNX inference (Arc/CPU-safe)
 
 # Phase 4: async dedup. Exact dup = sync hash lookup at retain (instant 200).
 # Near dup = async ANN scan; cosine above threshold + same namespace persists an
-# advisory merge_suggestions row. Suggestions are never auto-applied -- only an
-# explicit merge(old_id, new_id) call sets superseded_by.
+# advisory merge_suggestions row. Suggestions are applied by exactly two
+# writers: an explicit merge(old_id, new_id) call, and the cron auto-merge
+# worker (ark_memory.merge_apply) for kind='dup' rows at sim >= 0.92
+# (tombstone-with-reason + weekly merged-away audit; contradictions never
+# auto-apply).
 _MERGE_SIM_THRESHOLD = 0.97   # validated on the 200-row sample corpus (plan Phase 4)
 _MERGE_SCAN_K = 4             # ANN neighbors examined per row (self + 3)
 
@@ -698,8 +702,10 @@ async def _dedup_scan(chunk_size: int = 64) -> int:
     (INSERT OR IGNORE; old/new canonicalized by created_at). Phase 4 adds the
     contradiction band: pairs with cosine in [_MERGE_SIM_FLOOR, _MERGE_SIM_THRESHOLD)
     and zero FTS lexical overlap persist kind='contradiction' suggestions.
-    Suggestions are never auto-applied -- only an explicit merge call sets superseded_by.
-    Paced chunks with sleeps keep recall p95 flat. Returns rows inserted."""
+    Suggestions are applied by an explicit merge call or by the cron
+    auto-merge worker (ark_memory.merge_apply, kind='dup' rows >= 0.92 only;
+    contradictions always stay advisory). Paced chunks with sleeps keep
+    recall p95 flat. Returns rows inserted."""
     db_path = get_db_path()
     global _dedup_watermark
     watermark = int(_dedup_watermark)
@@ -1631,10 +1637,21 @@ async def feedback(
     return {"status": "ok", "memory_id": req.memory_id, "importance": new_imp}
 
 
+# merge_ops.MergeError code -> (HTTP status, detail) for POST /api/merge.
+# Preserves the endpoint's exact historical wire behavior; the cron auto-merge
+# worker (ark_memory.merge_apply) consumes the same check_mergeable.
+_MERGE_ERROR_HTTP = {
+    "tombstoned": (404, "memory not found"),
+    "cross_namespace": (409, "cross-namespace merge refused"),
+    "already_superseded": (409, "old memory already superseded"),
+}
+
+
 @app.post("/api/merge", dependencies=[Depends(require_api_key)])
 async def merge_memories(req: MergeRequest, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
     """Explicit merge: supersede old with new. Dedup scans only ever write
-    advisory suggestions; this is the sole path that sets superseded_by.
+    advisory suggestions; the writers of superseded_by are this endpoint and
+    the cron auto-merge worker (ark_memory.merge_apply, kind='dup' >= 0.92).
     Refuses cross-namespace merges and re-merges of already-superseded rows."""
     cols_cur = await db.execute("PRAGMA table_info(memories)")
     cols = [r[1] for r in await cols_cur.fetchall()]
@@ -1649,23 +1666,27 @@ async def merge_memories(req: MergeRequest, db: aiosqlite.Connection = Depends(g
         f"SELECT id, namespace, superseded_by{del_col} FROM memories WHERE id IN (?, ?)",
         (req.old_id, req.new_id),
     )
-    rows = {r["id"]: r for r in await cur.fetchall()}
+    # Plain dicts (not aiosqlite.Row): merge_ops.check_mergeable reads keys via
+    # .get, so a pre-v4 DB without deleted_at simply reads as None (= live).
+    rows = {}
+    for r in await cur.fetchall():
+        d = {"namespace": r["namespace"], "superseded_by": r["superseded_by"]}
+        if del_col:
+            d["deleted_at"] = r["deleted_at"]
+        rows[r["id"]] = d
     if req.old_id not in rows or req.new_id not in rows:
         raise HTTPException(status_code=404, detail="memory not found")
-    if del_col and (
-        rows[req.old_id]["deleted_at"] is not None
-        or rows[req.new_id]["deleted_at"] is not None
-    ):
-        # Phase 2: tombstoned ids behave as absent. Merging with a tombstoned
-        # canonical would hide the old row from every read path with no undo
-        # (recall excludes superseded rows), so refuse.
-        raise HTTPException(status_code=404, detail="memory not found")
-    if rows[req.old_id]["namespace"] != rows[req.new_id]["namespace"]:
-        raise HTTPException(status_code=409, detail="cross-namespace merge refused")
-    if rows[req.old_id]["superseded_by"] is not None:
-        raise HTTPException(status_code=409, detail="old memory already superseded")
+    # Shared validation with the cron auto-merge worker (remediation Phase 1):
+    # tombstoned ids behave as absent (a tombstoned canonical would hide the
+    # old row from every read path with no undo), then cross-namespace, then
+    # already-superseded -- same order and same wire codes as before.
+    try:
+        merge_ops.check_mergeable(rows[req.old_id], rows[req.new_id])
+    except merge_ops.MergeError as exc:
+        status, detail = _MERGE_ERROR_HTTP[exc.code]
+        raise HTTPException(status_code=status, detail=detail)
     await db.execute(
-        "UPDATE memories SET superseded_by = ?, updated_at = ? WHERE id = ?",
+        merge_ops.MERGE_SUPERSEDE_SQL,
         (req.new_id, now_ts(), req.old_id),
     )
     if await _table_exists(db, "merge_suggestions"):

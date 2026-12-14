@@ -141,8 +141,9 @@ def _hit_counters(db_path: str) -> dict:
 @pytest.mark.asyncio
 async def test_v6_migration_adds_columns_idempotent(tmp_path):
     """v5 DB -> apply_schema_migration adds both columns with the additive
-    defaults on pre-existing rows, bumps user_version to 6, and a second
-    run is a safe no-op."""
+    defaults on pre-existing rows, bumps user_version to >= 6 (currently 7 --
+    remediation Phase 1 added v7; apply_schema_migration runs ALL pending
+    migrations), and a second run is a safe no-op."""
     path = str(tmp_path / "v6_migration.db")
     await _make_v5_db(path)
     # Seed a pre-v6 row so the column defaults are pinned, not assumed.
@@ -169,7 +170,8 @@ async def test_v6_migration_adds_columns_idempotent(tmp_path):
             "SELECT recall_hits, last_recalled_at FROM memories WHERE id='legacy-row'"
         ).fetchone()
         assert (hits, last) == (0, None)  # existing rows get the additive defaults
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        # >= 6: later migrations (v7, remediation Phase 1) also apply here.
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 6
     finally:
         conn.close()
 
@@ -179,7 +181,7 @@ async def test_v6_migration_adds_columns_idempotent(tmp_path):
     try:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(memories)")}
         assert {"recall_hits", "last_recalled_at"} <= cols
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 6
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 6
     finally:
         conn.close()
 
