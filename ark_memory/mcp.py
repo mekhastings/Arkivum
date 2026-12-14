@@ -428,7 +428,7 @@ def create_mcp_server() -> "MCPServer":
         finally:
             await db.close()
 
-    @server.tool(description="Queue reflect synthesis (v1 pending, worker calls LLM when healthy)")
+    @server.tool(description="DEPRECATED (Phase 3): reflect worker excised, consolidation replaced it; returns a deprecation marker, never queues")
     async def reflect(
         namespace: Annotated[str, "world|coding|..."] = "world",
         goal: Annotated[Optional[str], "synthesis goal"] = None,
@@ -439,14 +439,13 @@ def create_mcp_server() -> "MCPServer":
             except httpx.HTTPStatusError as e:
                 return _proxy_error_json(e)
             return json.dumps(out, ensure_ascii=False)
-        db = await _db_execute("")
-        try:
-            rid = new_id(); ts = now_ts()
-            await db.execute("INSERT INTO reflect_queue(id, namespace, goal, status, created_at, updated_at) VALUES (?,?,?,?,?,?)", (rid, namespace, goal, "pending", ts, ts))
-            await db.commit()
-            return json.dumps({"id": rid, "status": "pending", "namespace": namespace})
-        finally:
-            await db.close()
+        # Phase 3: reflect_queue is retained-but-deprecated (tombstone-by-
+        # never-write; worker excised). Return the marker without inserting.
+        return json.dumps({
+            "status": "deprecated",
+            "message": "reflect pipeline removed in remediation Phase 3; "
+            "nightly consolidation (ark_memory.consolidate) replaced it",
+        })
 
     @server.tool(description="Health + counts for boot")
     async def status() -> str:

@@ -301,3 +301,79 @@ async def test_recall_on_pre_v6_db_skips_hit_logging(env_db, monkeypatch):
         assert "recall_hits" not in cols and "last_recalled_at" not in cols
     finally:
         conn.close()
+
+
+# --- 5. Phase 3: co-recall frequency (plan :100, criterion :115) --------------
+
+
+def _frequencies(db_path: str) -> dict:
+    """Direct read-back of memories.frequency keyed by id."""
+    conn = sqlite3.connect(db_path)
+    try:
+        rows = conn.execute("SELECT id, frequency FROM memories").fetchall()
+        return {r[0]: r[1] for r in rows}
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_co_recall_bumps_frequency_beyond_first(env_db, monkeypatch):
+    """Phase 3 co-recall frequency: 3 rows co-match one query; the rows
+    co-returned beyond the first (results[1:]) get frequency + 1 per recall
+    while the top-ranked row never self-reinforces; a second recall
+    increments again; recall_hits behavior is unchanged."""
+    await _seed_recall_rows(env_db, [
+        ("row-a", "zebra deploy checklist for staging environments", 0),
+        ("row-b", "zebra deploy checklist for prod environments", 1),
+        ("row-c", "zebra deploy checklist for dev environments", 2),
+    ])
+    # Phase 2 hermeticity pin (same as tests/test_ranking_decay.py): MODE
+    # defaults to "local" (in-process fastembed); pin "remote" so the
+    # _patch_embedder MockTransport stub is the ONLY embedding path.
+    monkeypatch.setattr(app_module, "MODE", "remote")
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r1 = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
+    assert r1.status_code == 200
+    order = [row["id"] for row in r1.json()["results"]]
+    assert set(order) == {"row-a", "row-b", "row-c"}
+    top, co = order[0], order[1:]
+    freqs = _frequencies(env_db)
+    assert freqs[top] == 0  # first row never self-reinforces
+    assert all(freqs[mid] == 1 for mid in co)
+    # recall_hits behavior unchanged: every returned row bumped exactly once.
+    counters = _hit_counters(env_db)
+    assert all(counters[mid][0] == 1 for mid in order)
+    assert all(counters[mid][1] is not None for mid in order)
+    # Second recall: same deterministic order (ranking ignores the counters
+    # this helper writes), frequency increments again, top row still 0.
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r2 = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
+    assert r2.status_code == 200
+    assert [row["id"] for row in r2.json()["results"]] == order
+    freqs = _frequencies(env_db)
+    assert freqs[top] == 0
+    assert all(freqs[mid] == 2 for mid in co)
+    counters = _hit_counters(env_db)
+    assert all(counters[mid][0] == 2 for mid in order)
+
+
+@pytest.mark.asyncio
+async def test_single_result_recall_does_not_bump_frequency(env_db, monkeypatch):
+    """A recall returning exactly one row carries no co-relevance signal:
+    frequency stays 0 while recall_hits still bumps normally."""
+    await _seed_recall_rows(env_db, [
+        ("solo-a", "zebra deploy checklist for staging environments", 0),
+        ("solo-b", "quarterly budget review notes", None),
+    ])
+    monkeypatch.setattr(app_module, "MODE", "remote")  # hermeticity pin (see above)
+    _patch_embedder(monkeypatch, _unit_vec(0))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        r = await ac.get("/api/recall", params={"q": "zebra deploy checklist"})
+    assert r.status_code == 200
+    assert [row["id"] for row in r.json()["results"]] == ["solo-a"]
+    freqs = _frequencies(env_db)
+    assert freqs["solo-a"] == 0
+    counters = _hit_counters(env_db)
+    assert counters["solo-a"] == (1, counters["solo-a"][1])
+    assert counters["solo-b"] == (0, None)  # never returned, untouched
