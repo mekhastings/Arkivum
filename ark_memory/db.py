@@ -68,6 +68,10 @@ CREATE INDEX IF NOT EXISTS idx_mem_ns_tier ON memories(namespace,tier,created_at
 CREATE INDEX IF NOT EXISTS idx_links_src ON links(src);
 CREATE INDEX IF NOT EXISTS idx_links_dst ON links(dst);
 CREATE INDEX IF NOT EXISTS idx_entities_ns ON entities(namespace);
+-- DEPRECATED (remediation Phase 3): reflect_worker was excised -- nightly
+-- consolidation (ark_memory.consolidate) replaces it -- and no code path
+-- writes here anymore (tombstone-by-never-write). Table retained so schema
+-- stability and any external queries keep working.
 CREATE TABLE IF NOT EXISTS reflect_queue (
   id TEXT PRIMARY KEY,
   namespace TEXT NOT NULL,

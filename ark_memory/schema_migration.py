@@ -155,6 +155,24 @@ def _migrate_v7(cur):
             raise RuntimeError(f"Migration verification failed -- merge_suggestions.{col} missing")
 
 
+def _migrate_v8(cur):
+    """user_version 7 -> 8: remediation Phase 3 -- consolidation tracking.
+
+    Additive only: memories.consolidated_at (REAL; unix seconds of the most
+    recent consolidation pass that included this row, NULL = never). One
+    guarded column per plan 3.6 -- no new table. The nightly consolidate
+    worker (ark_memory/consolidate.py) sets it on cluster members in the
+    same transaction as its summary insert and treats a missing column
+    (pre-v8 DB) as "consolidation unavailable" -- it skips that DB and
+    logs (degrade-open). No data movement.
+    """
+    _guarded_add_column(cur, "memories", "consolidated_at", "REAL")
+    # Verify before bumping version.
+    col_check = [row[1] for row in cur.execute("PRAGMA table_info(memories)").fetchall()]
+    if "consolidated_at" not in col_check:
+        raise RuntimeError("Migration verification failed -- memories.consolidated_at missing")
+
+
 _MIGRATIONS = {
     2: _migrate_v2,
     3: _migrate_v3,
@@ -162,6 +180,7 @@ _MIGRATIONS = {
     5: _migrate_v5,
     6: _migrate_v6,
     7: _migrate_v7,
+    8: _migrate_v8,
 }
 
 

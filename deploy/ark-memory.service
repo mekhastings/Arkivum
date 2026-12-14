@@ -24,10 +24,17 @@ EnvironmentFile=-/etc/ark-memory/ark-memory.env
 # default flipped remote -> local in app.py). Explicit pin example (also the
 # rollback knob: set ARK_EMBED_MODE=remote for BM25-only legacy behavior):
 # Environment=ARK_EMBED_MODE=local
-# Phase 3 placeholders (consolidation worker LLM; empty = degraded no-LLM
-# mode, the tested default -- consolidate.py skips synthesis, never fails):
-# Environment=ARK_LLM_URL=
-# Environment=ARK_LLM_MODEL=
+# Remediation Phase 3: consolidation worker LLM wiring (ark_memory.llm_client
+# defaults: http://127.0.0.1:8080, qwen4-35b-a3b, 30s timeout -- pinned
+# explicitly so the unit self-documents; drop a line to fall back to the
+# module default). Any failure degrades open: consolidate.py skips synthesis,
+# never fails.
+Environment=ARK_LLM_URL=http://127.0.0.1:8080
+Environment=ARK_LLM_MODEL=qwen4-35b-a3b
+Environment=ARK_LLM_TIMEOUT_S=30
+# Phase 3: nightly consolidation toggle (gates the cron-nightly.sh invocation;
+# default true -- set false to disable synthesis without a code revert).
+Environment=ARK_CONSOLIDATE_ENABLED=true
 ExecStartPre=/bin/sh -c 'mkdir -p /opt/ark-memory/scratch /var/backups/ark-memory && mountpoint -q /opt/ark-memory/scratch || mount -o size=512M -t tmpfs tmpfs /opt/ark-memory/scratch || true'
 ExecStart=/opt/ark-memory/.venv/bin/python -m uvicorn ark_memory.app:app --host 0.0.0.0 --port 8765 --workers 1
 Restart=on-failure

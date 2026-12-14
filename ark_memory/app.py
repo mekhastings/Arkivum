@@ -351,7 +351,12 @@ def _recall_result(r, score, source: Optional[str] = None) -> dict:
 async def _log_recall_hits(db, results, mem_cols):
     """DG1 hit counters: one batched UPDATE per response; best-effort inline
     UPDATE -- exceptions swallowed (hit counters must never fail a read).
-    Pre-v6 DBs (no column) skip silently; never fails the request.
+    Two effects, both inside the same try/except:
+      1. recall_hits + 1 / last_recalled_at stamp for EVERY returned row;
+      2. Phase 3 co-recall frequency (plan :100/:115): frequency + 1 for the
+         rows co-returned in the same response BEYOND the first (results[1:])
+         -- joint relevance signal; the top-ranked row never self-reinforces.
+    Pre-v6 DBs (no recall_hits column) skip silently; never fails the request.
 
     Invariant (N4): recall/boot are write-quiescent on the request connection
     by the time this helper runs, so its explicit commit cannot prematurely
@@ -370,6 +375,16 @@ async def _log_recall_hits(db, results, mem_cols):
             f" last_recalled_at = ? WHERE id IN ({ph})",
             [now_ts(), *ids],
         )
+        # Phase 3: co-recall frequency for results[1:] (single-result recalls
+        # carry no co-relevance signal -- no bump). Same best-effort contract
+        # and N3 guard posture as the bump above.
+        if len(results) > 1:
+            co_ids = ids[1:]
+            co_ph = ",".join("?" for _ in co_ids)
+            await db.execute(
+                f"UPDATE memories SET frequency = frequency + 1 WHERE id IN ({co_ph})",
+                co_ids,
+            )
         # get_db closes the connection per request: without an explicit
         # commit the counter bump would roll back with it.
         await db.commit()
@@ -2143,65 +2158,38 @@ async def get_timeline(db=Depends(get_db)):
     return {"timeline": [dict(row) for row in await cur.fetchall()]}
 
 
+# Remediation Phase 3 (plan :104): the reflect pipeline is DEPRECATED.
+# reflect_worker.py was excised (nightly consolidation in ark_memory.consolidate
+# replaces it) and the reflect_queue table is retained-but-deprecated
+# (tombstone-by-never-write: safer than dropping a table others may query).
+# All three endpoints stay at 200 so existing clients don't break, but no
+# endpoint reads or writes the queue anymore.
+
+
 @app.post("/api/reflect", dependencies=[Depends(require_api_key)])
-async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
-    # v1: queue only, no LLM call - usable before windows llamacpp is ready
-    rid = new_id()
-    ts = now_ts()
-    await db.execute("INSERT INTO reflect_queue(id, namespace, goal, status, created_at, updated_at) VALUES (?,?,?,?,?,?)", (rid, namespace, goal, "pending", ts, ts))
-    await db.commit()
-    return {"id": rid, "status": "pending", "namespace": namespace, "queued_at": ts, "note": "Waiting for processing"}
+async def reflect(namespace: str = Query(default="world"), goal: Optional[str] = None):
+    """DEPRECATED (Phase 3): no longer enqueues into reflect_queue -- the
+    worker that consumed the queue was excised. Kept at 200 for clients."""
+    return {
+        "status": "deprecated",
+        "message": "reflect pipeline removed in remediation Phase 3; "
+        "nightly consolidation (ark_memory.consolidate) replaced it",
+    }
 
 
 @app.get("/api/reflect/{rid}", dependencies=[Depends(require_api_key)])
-async def reflect_status(rid: str, db: aiosqlite.Connection = Depends(get_db)):  # type: ignore
-    cur = await db.execute("SELECT * FROM reflect_queue WHERE id=?", (rid,))
-    row = await cur.fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    d = dict(row)
-    status = d['status']
-
-    # Add status-specific fields while preserving all original columns (backward compatible).
-    if status == 'pending':
-        d['note'] = "Waiting for processing"
-    elif status == 'processing':
-        d['started_at'] = d['updated_at']
-    elif status == 'done':
-        result_preview = d['result'][:200] if d.get('result') else None
-        d['result_preview'] = result_preview
-        d['completed_at'] = d['updated_at']
-    elif status == 'failed':
-        d.setdefault('attempts', 0)
-        d['last_attempt_at'] = d['updated_at']
-
-    return d
+async def reflect_status(rid: str):
+    """DEPRECATED (Phase 3): the queue is never written anymore, so every id
+    resolves to the same 200 deprecation shape (no 404 -- clients polling
+    historical ids must not break)."""
+    return {"id": rid, "status": "deprecated", "deprecated": True}
 
 
 @app.get("/api/reflect", dependencies=[Depends(require_api_key)])
-async def reflect_list(namespace: Optional[str] = None, db=Depends(get_db)):  # type: ignore
-    sql = "SELECT * FROM reflect_queue"
-    params: list = []
-    if namespace:
-        sql += " WHERE namespace = ?"
-        params.append(namespace)
-    sql += " ORDER BY created_at DESC LIMIT 20"
-    cur = await db.execute(sql, params)
-    rows = await cur.fetchall()
-
-    enriched = []
-    for r in rows:
-        d = dict(r)
-        status = d['status']
-        if status == 'done' and d.get('result'):
-            d['result_preview'] = d['result'][:200]
-            del d['result']  # Avoid sending full result in list view
-        elif status == 'failed':
-            d.setdefault('attempts', 0)
-        enriched.append(d)
-
-    return {"jobs": enriched}
+async def reflect_list(namespace: Optional[str] = None):
+    """DEPRECATED (Phase 3): always empty -- the queue is never written
+    anymore (worker excised; consolidation replaced it)."""
+    return {"results": [], "jobs": [], "deprecated": True}
 
 
 @app.get("/export", dependencies=[Depends(require_api_key)])  # F1: full snapshot is not public data

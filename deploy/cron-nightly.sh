@@ -1,5 +1,5 @@
 #!/bin/sh
-# nightly index/reflect + backup - only when runner idle and Disk I/O low, ionice -c3
+# nightly index/consolidate + backup - only when runner idle and Disk I/O low, ionice -c3
 # INSTALL_DIR: repo + venv + memory.db on the memory server (example default
 # /opt/ark-memory). BACKUP_DIR: where nightly archives land. Override via env.
 set -e
@@ -38,4 +38,10 @@ ionice -c3 nice -n19 python3 -m ark_memory.tombstone_gc "$INSTALL_DIR/memory.db"
 # tombstone-with-reason + weekly merged-away audit under $BACKUP_DIR. Stdlib
 # module, same pattern as tombstone_gc; || true so it can never kill the run.
 ionice -c3 nice -n19 python3 -m ark_memory.merge_apply "$INSTALL_DIR/memory.db" || true
+# Remediation Phase 3: nightly consolidation -- safe merges + episodic
+# clustering -> LLM synthesis with provenance (ark_memory.consolidate, same
+# stdlib module-runner pattern). Degrades open: no LLM -> deferred clusters,
+# exit 0. Kill switch: ARK_CONSOLIDATE_ENABLED=false; || true so it can never
+# kill the run. Replaces the excised reflect_worker (Phase 3).
+if [ "${ARK_CONSOLIDATE_ENABLED:-true}" != "false" ]; then ionice -c3 nice -n19 python3 -m ark_memory.consolidate "$INSTALL_DIR/memory.db" || true; fi
 sqlite3 "$INSTALL_DIR/memory.db" "PRAGMA fts5_optimize(memories_fts);" || true
