@@ -1457,14 +1457,9 @@ async def _retain_one(db: aiosqlite.Connection, req: RetainRequest) -> tuple:
         vals.append(req.harness)
     placeholders = ",".join("?" for _ in vals)
     await db.execute(f"INSERT INTO memories({cols}) VALUES ({placeholders})", vals)
-    # naive entity extraction for v1: hashtags and @mentions (scrirmed text)
-    entities = []
-    for m in re.findall(r"@(\w+)", content):
-        eid = f"{req.namespace}:{m.lower()}"
-        entities.append((eid, m, "mention", req.namespace, mid))
-    # insert entities ignore
-    for eid, label, typ, ns, mem_id in entities:
-        await db.execute("INSERT OR IGNORE INTO entities(id,label,type,namespace,memory_id) VALUES (?,?,?,?,?)", (eid, label, typ, ns, mem_id))
+    # Phase 5 excision: regex @mention extraction removed. entities/links tables
+    # are RETAINED because /api/graph/ego + MCP graph_ego read them: legacy
+    # entity data stays queryable; new retains no longer create rows.
     # Phase 1: queue the new row for async embedding; the write path never blocks
     # on the embedder. Drain happens in the ANN maintenance loop.
     cur_t = await db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='ann_index_pending'")
@@ -2256,6 +2251,8 @@ async def graph_ego(
     # as not-found -- tombstoned rows are absent everywhere. Entity rows
     # survive soft-delete (provenance + FK hygiene), so this read-path filter
     # is the leak guard for graph/ego.
+    # Phase 5 note: serves historical entity data; new retains no longer
+    # create entities (regex extraction excised; tables kept for this read).
     cols_cur = await db.execute("PRAGMA table_info(memories)")
     _mem_cols = [r[1] for r in await cols_cur.fetchall()]
     _has_del = "deleted_at" in _mem_cols

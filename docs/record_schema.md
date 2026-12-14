@@ -1,8 +1,9 @@
 # Arkivum Memory-Record Schema (canonical)
 
-- **schema_version:** 6 (`PRAGMA user_version`; migrations in
-  `ark_memory/schema_migration.py` -- `_migrate_v6` 118-132, version bump in
-  `apply_schema_migration`)
+- **schema_version:** 8 (`PRAGMA user_version`; migrations in
+  `ark_memory/schema_migration.py` -- `_migrate_v6` hit counters, `_migrate_v7`
+  applied-merge tracking, `_migrate_v8` consolidation tracking
+  (`memories.consolidated_at`); version bump in `apply_schema_migration`)
 - **doc_version:** 1.1
 - **date:** 2026-12-09
 - **source commit:** `63b2035` (plus the in-flight working-tree hardening --
@@ -35,7 +36,7 @@ them via migration v4 (`ark_memory/schema_migration.py:87-88`).
 | `content` | TEXT | NOT NULL | base (`db.py:42`) | Memory text; client max 10000 chars (`models.py:21`); stored post-scrim (`app.py:1028-1035`) |
 | `metadata_json` | TEXT | nullable | base (`db.py:43`) | JSON-serialized `metadata` dict from the request (`models.py:25`, `app.py:1065`). **Plan note:** the plan calls this `metadata`; the column is `metadata_json`, the request field is `metadata` |
 | `importance` | REAL | NOT NULL | base (`db.py:44`) | 0.0-1.0, default 0.5 (`models.py:26`); nudged by feedback `clamp(imp + 0.05*score, 0, 1)` (`app.py:1400-1404`) |
-| `frequency` | INTEGER | DEFAULT 0 | base (`db.py:45`) | Present but effectively inert: retain always writes `frequency=1` (`app.py:1037-1040`), so the learned branch (`importance>0.8 AND frequency>=3`, `tiering.py:19-20`) is dead code on purpose until real cross-context frequency lands |
+| `frequency` | INTEGER | DEFAULT 0 | base (`db.py:45`) | **Live since remediation Phase 2.** A fresh row starts at 1, but a near-dupe re-retain (cosine >= `dedup_near_threshold`, default 0.92) folds into the existing row with `frequency + 1` (`app.py:_retain_one` near-dupe probe, ~1437-1453), and multi-row recall/boot responses bump `frequency` for results beyond the first (`app.py:_log_recall_hits`, ~387-394). The learned branch (`importance>0.8 AND frequency>=3`, `tiering.py:25-26`) is therefore reachable in normal operation. Tests: `tests/test_near_dupe_retain.py`, `tests/test_hit_counters.py` |
 | `created_at` | INTEGER | NOT NULL | base (`db.py:46`) | Unix seconds, `now_ts() = int(time.time())` (`db.py:109-110`) |
 | `updated_at` | INTEGER | NOT NULL | base (`db.py:47`) | Unix seconds |
 | `ttl_seconds` | INTEGER | nullable | base (`db.py:48`) | Optional expiry; recall/boot filter `created_at + ttl_seconds > now` (`app.py:1198-1200`) |
@@ -126,7 +127,16 @@ drains it to backfill `memories.vec` (embed backfill; skipped rows for
 superseded/tombstoned memories, `app.py:468-474`). Tombstoned rows leave the ANN
 index on every resync (`app.py:_sync_vec_table`, 360-362).
 
-### `reflect_queue` (base + v2)
+### `reflect_queue` (base + v2) — DEPRECATED (remediation Phase 3)
+
+> **Deprecated, retained-but-never-written.** The reflect pipeline was
+> excised in remediation Phase 3: `reflect_worker.py` is deleted, the
+> `/api/reflect*` endpoints return 200 deprecated markers with no queue
+> writes (`app.py:2372-2403`), and the MCP `reflect` tool returns a
+> deprecated marker (`mcp.py:440-443`). The nightly consolidation worker
+> (`python -m ark_memory.consolidate`, `ark_memory/consolidate.py`) replaces
+> the pipeline. The tables remain as tombstones by never-write so pre-Phase-3
+> DBs still migrate cleanly; no writer exists.
 
 Base (`db.py:71-78`): `id TEXT PK`, `namespace TEXT NOT NULL`, `goal TEXT`,
 `status TEXT CHECK IN ('pending','processing','done','failed') DEFAULT 'pending'`,
@@ -139,7 +149,11 @@ Both migrations verify their changes before bumping `user_version`
 (`schema_migration.py:13-22,73-77,90-94,112-115`).
 
 Also present but out of the record lifecycle: `entities`/`links` graph tables
-(`db.py:65-66`) and `migration_audit` (`db.py:84-91`).
+(`db.py:65-66`) and `migration_audit` (`db.py:84-91`). The `entities`/`links`
+tables are retained **only** for legacy reads (`/api/graph/ego`, MCP
+`graph_ego`): the Phase 5 excision removed regex @mention extraction from the
+retain path, so new retains no longer create entity/link rows (see the
+"Phase 5 excision" comment in `app.py:_retain_one`, ~1460-1462).
 
 ---
 
@@ -299,8 +313,9 @@ client retain (POST /api/retain | /api/retain_batch)
    (see the *spool* glossary entry).
 2. **`metadata` naming:** plan lists `metadata`; the column is `metadata_json`
    (request field is `metadata`).
-3. **`frequency`:** exists (`db.py:45`) but is pinned to 1 at retain
-   (`app.py:1037-1040`), so it is inert — documented here rather than omitted.
+3. **`frequency`:** was pinned to 1 at retain when this doc was written;
+   remediation Phase 2 made it live (near-dupe fold + co-recall bumps) — see
+   the `frequency` row in section 1.
 4. All other plan-listed fields (id, tier, namespace, agent, harness, kind,
    content, importance, timestamps, deleted_at, superseded_by, vec) exist as
    claimed; no invented fields were found, and none were missing.
@@ -379,3 +394,27 @@ migration widens the CHECK. `merged`/`dismissed` rows are never touched.
 ### Reindex date
 
 - reindex date: \<fill after operator run\>
+
+---
+
+## Phase 3/4 environment variables (shipped)
+
+Verified against the reading code, defaults included. Env is read at call
+time (or process start for cron), so tests can monkeypatch and cron always
+sees current values.
+
+| Env var | Default | Read at | Purpose |
+|---|---|---|---|
+| `ARK_LLM_URL` | `http://127.0.0.1:8080` | `llm_client.complete` (`llm_client.py:30,59`) | Base URL of the OpenAI-protocol chat endpoint used for consolidation synthesis (and digest extraction). |
+| `ARK_LLM_MODEL` | `qwen4-35b-a3b` | `llm_client.complete` (`llm_client.py:31,60`) | Model name sent in the chat-completion payload. |
+| `ARK_LLM_TIMEOUT_S` | `30.0` | `llm_client._timeout_s` (`llm_client.py:35-47`) | Request timeout in seconds; invalid or non-positive values fall back to the default with a warning. |
+| `ARK_CONSOLIDATE_ENABLED` | `true` | `consolidate.py:353`; also gates the cron line (`deploy/cron-nightly.sh:46`) | Kill switch: `false` makes the worker a no-op and skips the nightly invocation — rollback without a code revert. |
+| `ARK_CONSOLIDATE_STATE` | `<db_dir>/consolidate_state.json` | `consolidate._state_path` (`consolidate.py:109-114`) | JSON deferral/backoff state file (keyed by sorted member ids); corrupt/unwritable state degrades open. |
+| `ARK_EMBED_MODE` | `local` (flipped from `remote` in remediation Phase 2, `app.py:98-102`) | `app.py` module load | Server embedding mode: `remote` (legacy HTTP embedder) / `auto` (local first, remote fallback) / `local` (in-process fastembed only). The deploy unit documents the same flip (`deploy/ark-memory.service:23-26`). |
+| `ARK_SESSION_CAPTURE` | unset = capture enabled | `plugins/ark-recall-hook/index.ts:483` | `"false"` disables the plugin's automatic session-end capture (`experimental.idle` -> `hook.py --session-end`). |
+| `ARK_DIGEST_TTL` | `604800` (7 days) | `hook.py:482,506` | Client-side TTL (seconds) for `--digest` / `--session-end` retained claims; clamped to >= 1. Server-side digest TTL comes from `heuristics_config.json` `session_capture.ttl_days` (default 7, `app.py:1558`). |
+| `ARK_SPOOL_PATH` | `~/.ark/spool.jsonl` | `hook.py:159` | Client spool file override for the retry queue. |
+
+The LLM client degrades open structurally: every failure mode (refused
+connection, timeout, HTTP error, malformed body) returns `None` and never
+raises (`llm_client.py:50-77`; tests in `tests/test_llm_client.py`).

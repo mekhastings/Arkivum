@@ -1,5 +1,14 @@
 # Arkvium System Analysis & Improvement Plans (v14)
 
+> **HISTORICAL DOCUMENT — frozen as-of-writing.** This plan describes work as
+> it was scoped/completed at the time; it is not a live spec. Notably, the
+> reflect pipeline it references (reflect_worker.py fixes, M-2/M-3/M-5/M-6)
+> was **excised in remediation Phase 3** and replaced by the shipped nightly
+> consolidation worker (`ark_memory/consolidate.py`, `python -m
+> ark_memory.consolidate`). Content below is kept for history only — for
+> current behavior see `docs/record_schema.md`, `tier_transition_logic.md`,
+> and `AGENTS.md`.
+
 ## Changelog (v13 -> v14):
 
 - **0a Fix**: Replaced fragile PowerShell array-index edits with regex-based Python replacement for robustness against whitespace/line changes.
