@@ -222,8 +222,13 @@ def _vec_with_cos(cos: float) -> list:
 
 def _patch_embedder(monkeypatch, query_vec):
     """test_recall_source.py:_patch_embed pattern: MockTransport-backed client
-    + breaker reset, so no test can reach the real embedder network."""
+    + breaker reset, so no test can reach the real embedder network. Also pin
+    MODE="remote": Phase 2 flipped the default to "local", where the local
+    fastembed leg would succeed in a different embedding space before this
+    stub fires and the mocked ANN query vector never applies."""
     import httpx
+
+    monkeypatch.setattr(app_module, "MODE", "remote")
 
     def handler(request):
         return httpx.Response(

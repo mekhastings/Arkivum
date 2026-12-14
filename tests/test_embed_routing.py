@@ -140,3 +140,31 @@ async def test_empty_texts_short_circuits(reset_embed_state, monkeypatch):
     app_module.MODE = "auto"
     assert await app.embed_texts([]) == []
     assert app_module._embed_client is None
+
+
+def test_mode_default_is_local_at_import(monkeypatch):
+    """MODE reads ARK_EMBED_MODE at import time with default "local"
+    (app.py:93). The shared module object is mutated by the routing tests
+    above (and restored per-test by monkeypatch), so the import-time
+    contract is pinned by re-executing the module source in an isolated
+    namespace with the env var controlled -- no subprocess, no reliance on
+    whatever ARK_EMBED_MODE happened to be set when the session imported."""
+    import importlib.util
+    import inspect
+
+    monkeypatch.delenv("ARK_EMBED_MODE", raising=False)
+    spec = importlib.util.spec_from_file_location(
+        "ark_memory.app_import_default_probe", inspect.getfile(app_module)
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.MODE == "local"
+
+    # the env var is honored at import when present (contract symmetry)
+    monkeypatch.setenv("ARK_EMBED_MODE", "remote")
+    spec2 = importlib.util.spec_from_file_location(
+        "ark_memory.app_import_default_probe_env", inspect.getfile(app_module)
+    )
+    mod2 = importlib.util.module_from_spec(spec2)
+    spec2.loader.exec_module(mod2)
+    assert mod2.MODE == "remote"

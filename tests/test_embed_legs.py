@@ -92,10 +92,12 @@ async def test_leg_split(reset_embed_state, monkeypatch):
 # --- 2. backfill uses the passage leg (source-level + functional) -------------
 
 def test_backfill_uses_passage_leg(tmp_path, monkeypatch):
-    # Source level: exactly two leg="passage" call sites, both inside
-    # _drain_and_backfill; the recall call embed_texts([q]) stays leg-free.
+    # Source level: every leg="passage" call site accounted for exactly --
+    # two inside _drain_and_backfill (ingest/backfill) plus the Phase 2
+    # write-time near-dupe probe inside _retain_one; the recall call
+    # embed_texts([q]) stays leg-free.
     src = pathlib.Path(app_module.__file__).read_text(encoding="utf-8")
-    assert src.count('leg="passage"') == 2
+    assert src.count('leg="passage"') == 3
 
     start = src.index("async def _drain_and_backfill")
     rest = src[start:]
@@ -104,6 +106,15 @@ def test_backfill_uses_passage_leg(tmp_path, monkeypatch):
     assert nxt != -1
     region = rest[:nxt]
     assert region.count('leg="passage"') == 2  # both inside _drain_and_backfill
+
+    # Third-site attribution: the Phase 2 probe contributes exactly one
+    # passage-leg embed, inside _retain_one (same column-0 region pattern).
+    start = src.index("async def _retain_one")
+    rest = src[start:]
+    nxt = rest.find("\nasync def ", 1)
+    assert nxt != -1
+    region = rest[:nxt]
+    assert region.count('leg="passage"') == 1  # the near-dupe probe itself
 
     recall_lines = [ln for ln in src.splitlines() if "embed_texts([q])" in ln]
     assert len(recall_lines) == 1
