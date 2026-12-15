@@ -11,6 +11,9 @@ import sys
 from pathlib import Path
 
 HOOK_PATH = Path(__file__).resolve().parents[1] / "ark_memory" / "hook.py"
+DISPATCHER_PATH = (
+    Path(__file__).resolve().parents[1] / "scripts" / "harness_session_end.py"
+)
 
 
 def _scan_imports(source: str):
@@ -38,6 +41,20 @@ def test_hook_imports_are_stdlib_only():
     offenders = sorted(n for n in names if n not in sys.stdlib_module_names)
     assert not offenders, (
         f"hook.py must stay stdlib-only, but imports non-stdlib: {offenders}"
+    )
+
+
+def test_dispatcher_imports_are_stdlib_only():
+    # WP-H: the harness SessionEnd dispatcher must stay stdlib-only too --
+    # it runs on bare harness machines with no repo deps installed.
+    source = DISPATCHER_PATH.read_text(encoding="utf-8")
+    names, relative = _scan_imports(source)
+    assert names, "no imports found -- AST scan is broken"
+    assert not relative, f"relative imports in dispatcher: lines {relative}"
+    offenders = sorted(n for n in names if n not in sys.stdlib_module_names)
+    assert not offenders, (
+        f"harness_session_end.py must stay stdlib-only, "
+        f"but imports non-stdlib: {offenders}"
     )
 
 

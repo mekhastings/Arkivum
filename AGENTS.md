@@ -55,13 +55,31 @@ export ARK_MEMORY_URL=http://127.0.0.1:8765
 python -m ark_memory.hook --prompt "$USER_PROMPT"
 ```
 
-**Session-end capture (Codex/claude stop-hook, documentation-only):** on session stop, hand the recent transcript to the same digest path the opencode plugin uses (`plugins/ark-recall-hook` fires it automatically via the `experimental.idle` hook), so external harnesses get identical server behavior:
+**Session-end capture (shipped):** `scripts/harness_session_end.py` is the harness-agnostic `SessionEnd` dispatcher for Claude Code and Codex CLI. It is detach + fail-open: Codex's `SessionEnd` hook caps at 3s (1s default, always synchronous, `async:true` ignored) and `/api/digest` may call an LLM, so capture always happens out-of-band — the dispatcher validates the hook payload, detach-spawns `python -m ark_memory.hook --session-end <transcript_path>`, and exits immediately.
+
+Claude Code (v1.0.85+; `~/.claude/settings.json`, merge into existing `hooks`):
+
+```json
+{"hooks": {"SessionEnd": [{"matcher": "", "hooks": [{"type": "command", "command": "python <path-to-repo>/scripts/harness_session_end.py"}]}]}}
+```
+
+Codex CLI (`%USERPROFILE%\.codex\hooks.json` on Windows / `~/.codex/hooks.json` elsewhere):
+
+```json
+{"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "python <path-to-repo>/scripts/harness_session_end.py", "timeout": 3}]}]}}
+```
+
+Codex requires trusting the hook via `/hooks` on first use. Both harnesses pass the SAME stdin JSON (`{session_id, transcript_path, cwd, hook_event_name, reason}`) and the transcript file persists on disk after the hook runs.
+
+Kill switch: `ARK_SESSION_CAPTURE=false` disables the dispatcher (`hook.py` itself does not check it). Coverage gap: crash-path sessions (interrupted/killed) do not fire `SessionEnd` on either harness — transcript capture is best-effort.
+
+Manual/CLI fallback (ad-hoc capture, same digest path the opencode plugin uses via `plugins/ark-recall-hook`):
 
 ```bash
 python -m ark_memory.hook --session-end <transcript-file>   # or: cat transcript | python -m ark_memory.hook --session-end
 ```
 
-Transcript = last N turns (N from `--session-turns`, default 20). Fail-open: never raises, never blocks the harness. `ARK_SESSION_CAPTURE=false` disables the plugin-side auto-capture.
+Transcript = last N turns (N from `--session-turns`, default 20). Fail-open: never raises, never blocks the harness. `ARK_SESSION_CAPTURE=false` also disables the opencode plugin's auto-capture.
 
 ## Why shared?
 

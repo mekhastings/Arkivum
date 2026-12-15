@@ -48,11 +48,20 @@ signals in normal operation.
 - **working -> episodic:** `scripts/nightly_promotion.py` promotes
   `kind='digest'` rows with `recall_hits >= 1` inside their TTL window
   (idempotent; promoted rows leave `working`, so re-runs are no-ops).
-- **episodic -> learned:** on a *future* retain of similar content, once
-  `importance > 0.8 AND frequency >= 3`, `identify_content_type` classifies it
-  `learned`. The batch helper
-  `tiering.promote_episodic_to_learned` exists (used by seed/test tooling),
-  but no cron job runs it.
+- **episodic -> learned:** nightly via
+  `python -m ark_memory.promote_learned` (`ark_memory/promote_learned.py`,
+  cron line in `deploy/cron-nightly.sh`, kill switch
+  `ARK_PROMOTE_ENABLED=false`). One transaction promotes live
+  (`deleted_at IS NULL`) `episodic` rows with `frequency >= 3` AND
+  `importance >= 0.8` — thresholds from `heuristics_config.json`
+  `promotion_thresholds.episodic_to_learned` /
+  `promotion_thresholds.episodic_to_learned_importance`; corrupt/missing
+  config degrades to the defaults (3 / 0.8). Idempotent: promoted rows leave
+  `episodic`, so re-runs only move newly-qualifying rows. Tombstoned rows are
+  never touched. Separately, on a *future* retain of similar content, once
+  `importance > 0.8 AND frequency >= 3`, `identify_content_type` classifies
+  it `learned`. The async batch helper `tiering.promote_episodic_to_learned`
+  remains seed/test tooling only; the cron worker is the sync stdlib module.
 - **learned -> core:** manual/explicit only. There is no automatic path and no
   retain-time route into `core`/`procedural` other than `kind`.
 - `tiering.get_tier_transition` / `tiering.migrate_memories` are unit-tested
@@ -104,3 +113,4 @@ tombstones older than the 90-day restore window.
 | LLM client never raises (returns None on any failure) | `tests/test_llm_client.py::test_refused_connection_returns_none`, `::test_http_500_returns_none`, `::test_timeout_returns_none`, `::test_malformed_json_body_returns_none`, `::test_empty_or_malformed_payload_returns_none`, `::test_happy_path_returns_content_and_sends_correct_request` |
 | Low-value purge predicates (tombstone-only, age, never-recalled, frequency) | `tests/test_low_value_purge.py::test_low_value_purge_criterion6`, `::test_low_value_purge_frequency_predicate`, `::test_low_value_purge_days_from_config`, `::test_main_end_to_end_low_value_purge` |
 | Nightly maintenance end-to-end (TTL purge + FTS + archive advisory) | `tests/test_nightly_archive.py::test_archive_candidates_classification`, `::test_main_end_to_end_reports_and_exits_zero` |
+| Nightly episodic->learned promotion (thresholds, tombstone exclusion, idempotent, degrade-open) | `tests/test_promote_learned.py::test_qualifying_row_promoted`, `::test_below_thresholds_untouched`, `::test_tombstoned_qualifying_row_not_promoted`, `::test_idempotent_second_run_promotes_zero`, `::test_load_thresholds_reads_config`, `::test_load_thresholds_degrades_on_corrupt_or_missing_config`, `::test_main_nonexistent_db_returns_zero`, `::test_main_normal_run_returns_zero_and_prints_count`, `::test_preinit_db_without_memories_table_returns_zero` |

@@ -1,6 +1,7 @@
 {
     "promotion_thresholds": {
         "episodic_to_learned": 3,
+        "episodic_to_learned_importance": 0.8,
         "working_to_episodic": "contextual",
         "learned_to_core": "manual"
     },
