@@ -20,9 +20,15 @@ Environment=ARK_SCRATCH=/opt/ark-memory/scratch
 # stays open, backward compatible). Plan v4.1 Phase 0 item 3: clients must
 # carry the key BEFORE this file is provisioned and the service restarted.
 EnvironmentFile=-/etc/ark-memory/ark-memory.env
-# Remediation Phase 2: embeddings default to local hybrid (ARK_EMBED_MODE
-# default flipped remote -> local in app.py). Explicit pin example (also the
-# rollback knob: set ARK_EMBED_MODE=remote for BM25-only legacy behavior):
+# Remediation Phase 2: app.py default is local hybrid (ARK_EMBED_MODE=local).
+# PINNED TO REMOTE (BM25-only) deliberately: on the LAN fleet server
+# (2026-12-15) the local in-process embed pushed the service to its 1G
+# MemoryMax, swap
+# thrashed (3.2G peak), and the HTTP loop stopped responding -- service
+# "active (running)" but a zombie listener. Roll forward only after the
+# promotion blockers close (bounded drain, OOM policy, QPS/SLO validation,
+# see AGENTS.md caveats). Re-pin local on a box that has been measured:
+Environment=ARK_EMBED_MODE=remote
 # Environment=ARK_EMBED_MODE=local
 # Remediation Phase 3: consolidation worker LLM wiring (ark_memory.llm_client
 # defaults: http://127.0.0.1:8080, qwen4-35b-a3b, 30s timeout -- pinned
