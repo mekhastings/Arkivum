@@ -133,6 +133,7 @@ The server embeds with a **local in-process model** for the ANN leg of recall. R
 
 - REST: `http://127.0.0.1:8765/api/recall?q=&namespace=&limit=20`, `/api/retain`, `/api/graph/ego`, `/healthz`, `/mcp`
 - MCP: `remember`, `recall`, `graph_ego`, `reflect` (deprecated — returns a marker, no queue writes; nightly consolidation replaces it), `status`, `boot` (see `ark_memory/mcp.py`)
+- Smoke kit: `python scripts/memory_smoke_test.py` verifies a client's end-to-end memory path (healthz, retain, dedup, recall, digest degrade-open, MCP stdio) against any server URL — see docs/hermes_memory_test.md for the Hermes/opencode self-test prompt.
 
 
 ## Automatic recall plugin
