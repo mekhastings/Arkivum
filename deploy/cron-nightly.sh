@@ -44,4 +44,7 @@ ionice -c3 nice -n19 python3 -m ark_memory.merge_apply "$INSTALL_DIR/memory.db" 
 # exit 0. Kill switch: ARK_CONSOLIDATE_ENABLED=false; || true so it can never
 # kill the run. Replaces the excised reflect_worker (Phase 3).
 if [ "${ARK_CONSOLIDATE_ENABLED:-true}" != "false" ]; then ionice -c3 nice -n19 python3 -m ark_memory.consolidate "$INSTALL_DIR/memory.db" || true; fi
+# Remediation follow-up: promote frequently-recalled, high-importance episodic
+# memories to learned (nightly tier metabolism; kill switch ARK_PROMOTE_ENABLED=false).
+if [ "${ARK_PROMOTE_ENABLED:-true}" != "false" ]; then ionice -c3 nice -n19 python3 -m ark_memory.promote_learned "$INSTALL_DIR/memory.db" || true; fi
 sqlite3 "$INSTALL_DIR/memory.db" "PRAGMA fts5_optimize(memories_fts);" || true
